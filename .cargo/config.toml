@@ -1,0 +1,5 @@
+[target.aarch64-apple-darwin]
+rustflags = [
+  "-L", "/opt/homebrew/Cellar/onnxruntime/1.29.0_2/lib",
+  "-l", "onnxruntime",
+]
