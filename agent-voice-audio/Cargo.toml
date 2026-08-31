@@ -1,0 +1,18 @@
+[package]
+name = "agent-voice-audio"
+version = "0.1.0"
+edition = "2021"
+description = "Audio I/O using CPAL"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+agent-voice-core = { path = "../agent-voice-core" }
+cpal = { workspace = true }
+rubato = { workspace = true }
+audioadapter-buffers = { workspace = true }
+hound = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+async-trait = { workspace = true }
