@@ -76,16 +76,21 @@ impl VoiceStack {
         self.audio.list_devices().await
     }
 
-    /// Record from the microphone until silence, then transcribe.
+    /// Record from the microphone until silence, then transcribe. Bounded by
+    /// the configured no-speech / max-utterance deadlines — never hangs.
     pub async fn listen(&self) -> ListenResult {
-        let buffer = self.audio.record_until_silence(&self.vad).await;
-        self.stt.transcribe(buffer).await
+        match self.audio.record_until_silence(&self.vad).await {
+            Ok(buffer) => self.stt.transcribe(buffer).await,
+            Err(e) => ListenResult::err(format!("recording failed: {e}"), 0.0),
+        }
     }
 
     /// Record for a fixed duration, then transcribe.
     pub async fn listen_for(&self, seconds: f32) -> ListenResult {
-        let buffer = self.audio.record(seconds).await;
-        self.stt.transcribe(buffer).await
+        match self.audio.record(seconds).await {
+            Ok(buffer) => self.stt.transcribe(buffer).await,
+            Err(e) => ListenResult::err(format!("recording failed: {e}"), 0.0),
+        }
     }
 
     /// Transcribe an already-captured buffer.
@@ -138,5 +143,18 @@ mod tests {
             .expect("partial settings");
         assert_eq!(s.stt.model_size, "small");
         assert_eq!(s.tts.sample_rate, TtsConfig::default().sample_rate);
+    }
+
+    #[test]
+    fn settings_partial_inner_table() {
+        // A table that sets SOME fields of an inner config must not fail on
+        // the missing ones (gila's ~/.gila/voice.toml relies on this).
+        let s: VoiceSettings =
+            toml::from_str("[tts]\nvoice = \"en_US-amy-medium\"\n").expect("partial tts table");
+        assert_eq!(s.tts.voice, "en_US-amy-medium");
+        assert_eq!(s.tts.length_scale, TtsConfig::default().length_scale);
+        let s: VoiceSettings =
+            toml::from_str("[audio]\nsilence_timeout_seconds = 1.5\n").expect("partial audio");
+        assert_eq!(s.audio.sample_rate, AudioConfig::default().sample_rate);
     }
 }

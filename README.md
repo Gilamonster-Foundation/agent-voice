@@ -5,9 +5,11 @@ detection, speech-to-text, and text-to-speech — no cloud audio services.
 Built to be embedded in an agent host (gilamonster-agent / newt-agent) either
 as an in-process library or as a stdio MCP server.
 
-Supported platforms: **Linux, macOS, Windows** (audio via cpal; ONNX Runtime
-via the `ort` crate's prebuilt binaries; whisper.cpp built from source by
-`whisper-rs`).
+Supported platforms: **Linux, macOS, Windows x86_64** (audio via cpal; ONNX
+Runtime via the `ort` crate's prebuilt binaries; whisper.cpp built from source
+by `whisper-rs`). Windows-on-ARM is currently not supported: the
+`piper-phonemize-sys` crate ships no arm64 Windows prebuilt and has no
+from-source fallback there.
 
 ## Crate map
 
@@ -53,8 +55,9 @@ Two model files are loaded at runtime from `<data dir>/agent-voice/models`
 - **Piper voice:** `piper/<voice>.onnx` **and** `piper/<voice>.onnx.json`
   from [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices).
 
-`scripts/fetch-models.sh` downloads a working default set. A repo-local
-`models/piper/voice.onnx` is also honored for development.
+`scripts/fetch-models.sh` downloads a working default set (on Windows run it
+from Git Bash; it needs `curl`). A repo-local `models/piper/voice.onnx` is
+also honored for development.
 
 ## Smoke tests
 

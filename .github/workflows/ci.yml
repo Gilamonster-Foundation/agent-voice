@@ -16,12 +16,11 @@ jobs:
         include:
           - os: ubuntu-latest
           - os: macos-latest
-          # Windows is a supported target but its piper-phonemize-sys build
-          # (espeak-ng from source) is still being shaken out — report, don't gate.
+          # Windows x86_64 is a supported, gated target (ort and
+          # piper-phonemize both ship win-x64 prebuilts). Windows-on-ARM is
+          # not supported: piper-phonemize-sys has no arm64 prebuilt.
           - os: windows-latest
-            experimental: true
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.experimental || false }}
     steps:
       - uses: actions/checkout@v4
 

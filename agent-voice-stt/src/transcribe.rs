@@ -31,6 +31,9 @@ impl SttWorkerHandle {
         std::thread::Builder::new()
             .name("agent-voice-stt".to_string())
             .spawn(move || {
+                // Route whisper.cpp/GGML's raw stderr logging through tracing
+                // (stderr noise corrupts TUI/MCP-stdio hosts).
+                whisper_rs::install_logging_hooks();
                 info!("Loading Whisper model from {:?}", model_path);
                 let context = match WhisperContext::new_with_params(
                     &model_path,
@@ -73,9 +76,14 @@ impl SttWorkerHandle {
         // Create state for transcription
         let mut state = context.create_state()?;
 
-        // Set up full params
+        // Set up full params. whisper-rs panics on interior NUL bytes, and a
+        // panic here kills the only worker thread — sanitize instead.
+        // Known upstream leak: whisper-rs 0.16's set_language stores
+        // CString::into_raw with no Drop, ~bytes per request; harmless at
+        // voice-interaction rates, tracked upstream.
+        let language: String = language.chars().filter(|c| *c != '\0').collect();
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-        params.set_language(Some(language));
+        params.set_language(Some(&language));
         params.set_translate(false);
         params.set_print_special(false);
         params.set_print_progress(false);
@@ -91,9 +99,17 @@ impl SttWorkerHandle {
 
         for i in 0..num_segments {
             if let Some(segment) = state.get_segment(i) {
-                if let Ok(s) = segment.to_str() {
-                    text.push_str(s);
-                    text.push(' ');
+                match segment.to_str() {
+                    Ok(s) => {
+                        text.push_str(s);
+                        text.push(' ');
+                    }
+                    Err(e) => {
+                        // Keep the audio's place in the transcript visible
+                        // rather than silently dropping the segment.
+                        warn!("Whisper segment {i} was not valid UTF-8: {e}");
+                        text.push_str("\u{FFFD} ");
+                    }
                 }
             }
         }
@@ -175,22 +191,38 @@ impl Stt for TranscribeService {
     }
 }
 
-/// Simple linear resampling to 16kHz.
+/// Resample to 16kHz: moving-average anti-alias pre-filter when
+/// downsampling, then linear interpolation with f64 index math (f32 indices
+/// lose integer precision past ~2^23 samples, corrupting long recordings).
 fn resample_to_16khz(samples: &[f32], from_rate: u32) -> Vec<f32> {
     if from_rate == 16000 || samples.is_empty() {
         return samples.to_vec();
     }
 
-    let ratio = 16000.0 / from_rate as f32;
-    let output_len = (samples.len() as f32 * ratio).ceil() as usize;
+    let filtered: Vec<f32> = if from_rate > 16000 {
+        let window = (from_rate as usize).div_ceil(16000).max(1);
+        let half = window / 2;
+        (0..samples.len())
+            .map(|i| {
+                let lo = i.saturating_sub(half);
+                let hi = (i + half + 1).min(samples.len());
+                samples[lo..hi].iter().sum::<f32>() / (hi - lo) as f32
+            })
+            .collect()
+    } else {
+        samples.to_vec()
+    };
+
+    let ratio = 16000.0f64 / from_rate as f64;
+    let output_len = (filtered.len() as f64 * ratio).ceil() as usize;
     let mut output = Vec::with_capacity(output_len);
 
     for i in 0..output_len {
-        let src_idx = i as f32 / ratio;
+        let src_idx = i as f64 / ratio;
         let idx0 = src_idx.floor() as usize;
-        let idx1 = (idx0 + 1).min(samples.len() - 1);
-        let frac = src_idx - idx0 as f32;
-        let sample = samples[idx0] * (1.0 - frac) + samples[idx1] * frac;
+        let idx1 = (idx0 + 1).min(filtered.len() - 1);
+        let frac = (src_idx - idx0 as f64) as f32;
+        let sample = filtered[idx0] * (1.0 - frac) + filtered[idx1] * frac;
         output.push(sample);
     }
 

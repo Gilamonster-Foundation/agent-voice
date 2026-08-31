@@ -2,7 +2,9 @@
 # by piper-phonemize-sys by walking up from OUT_DIR to a directory literally
 # named "target". The user-global config points target-dir at ~/.cargo-target,
 # which defeats that search and breaks the build — so this workspace pins the
-# conventional in-repo target dir.
+# conventional in-repo target dir. NOTE: this only overrides CONFIG-file
+# settings; a CARGO_TARGET_DIR environment variable takes precedence over all
+# config and must be left unset when building this workspace.
 #
 # ONNX Runtime comes from the `ort` crate's download-binaries feature on all
 # platforms; do NOT add -L/-l rustflags for a system onnxruntime here.

@@ -120,11 +120,20 @@ impl VoiceMcpServer {
             None => return Ok(CallToolResult::error(vec![Content::text("STT service not initialized")])),
         };
 
-        // Record audio
-        let audio_buffer = if let Some(duration) = params.max_duration {
+        // Record audio (bounded: the audio layer enforces no-speech and
+        // max-utterance deadlines, so this call cannot hang the server)
+        let record_result = if let Some(duration) = params.max_duration {
             audio.record(duration).await
         } else {
             audio.record_until_silence(vad).await
+        };
+        let audio_buffer = match record_result {
+            Ok(buf) => buf,
+            Err(e) => {
+                return Ok(CallToolResult::error(vec![Content::text(format!(
+                    "Recording failed: {e}"
+                ))]))
+            }
         };
 
         // Transcribe - transcribe takes AudioBuffer by value and returns ListenResult

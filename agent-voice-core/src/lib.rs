@@ -208,6 +208,7 @@ impl ConversationTurn {
 
 /// Configuration for audio I/O.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AudioConfig {
     /// Device index to use (None = default)
     pub device_index: Option<usize>,
@@ -217,6 +218,13 @@ pub struct AudioConfig {
     pub channels: u16,
     /// Chunk duration for streaming in seconds
     pub chunk_duration: f32,
+    /// Trailing silence (seconds) that ends a listen session once speech
+    /// has been heard.
+    pub silence_timeout_seconds: f32,
+    /// Give up listening if no speech starts within this many seconds.
+    pub no_speech_timeout_seconds: f32,
+    /// Absolute cap on a single listen session, speech or not.
+    pub max_utterance_seconds: f32,
 }
 
 impl Default for AudioConfig {
@@ -226,12 +234,16 @@ impl Default for AudioConfig {
             sample_rate: 16000,
             channels: 1,
             chunk_duration: 0.032, // 32ms chunks for VAD
+            silence_timeout_seconds: 2.0,
+            no_speech_timeout_seconds: 15.0,
+            max_utterance_seconds: 120.0,
         }
     }
 }
 
 /// Configuration for VAD.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VadConfig {
     /// Speech probability threshold (0.0-1.0)
     pub threshold: f32,
@@ -250,6 +262,7 @@ impl Default for VadConfig {
 
 /// Configuration for STT.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SttConfig {
     /// Whisper model size (tiny/base/small/medium/large)
     pub model_size: String,
@@ -268,6 +281,7 @@ impl Default for SttConfig {
 
 /// Configuration for TTS.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TtsConfig {
     /// Piper voice name (e.g., "en_US-amy-medium")
     pub voice: String,
@@ -281,17 +295,21 @@ pub struct TtsConfig {
     pub noise_scale: f32,
     /// Noise width for variation
     pub noise_w: f32,
+    /// Silence appended after each sentence (seconds), matching piper's
+    /// sentenceSilenceSeconds default.
+    pub sentence_silence_seconds: f32,
 }
 
 impl Default for TtsConfig {
     fn default() -> Self {
         Self {
-            voice: "en_US-amy-medium".to_string(),
+            voice: "en_US-lessac-low".to_string(),
             model_path: None,
             sample_rate: 22050,
             length_scale: 1.0,
             noise_scale: 0.667,
             noise_w: 0.8,
+            sentence_silence_seconds: 0.2,
         }
     }
 }
@@ -317,6 +335,7 @@ impl fmt::Display for LlmProvider {
 
 /// Configuration for conversation service.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ConversationConfig {
     /// LLM provider to use
     pub provider: LlmProvider,
@@ -352,10 +371,11 @@ pub trait AudioIO: Send + Sync {
     async fn list_devices(&self) -> DeviceListResult;
 
     /// Record audio for a fixed duration.
-    async fn record(&self, duration_seconds: f32) -> AudioBuffer;
+    async fn record(&self, duration_seconds: f32) -> Result<AudioBuffer, AudioError>;
 
-    /// Record until silence is detected (requires VAD).
-    async fn record_until_silence(&self, vad: &dyn Vad) -> AudioBuffer;
+    /// Record until silence is detected (requires VAD). Bounded by the
+    /// configured no-speech and max-utterance deadlines — never hangs.
+    async fn record_until_silence(&self, vad: &dyn Vad) -> Result<AudioBuffer, AudioError>;
 
     /// Play audio buffer.
     async fn play(&self, audio: AudioBuffer) -> Result<(), AudioError>;
@@ -371,13 +391,13 @@ pub trait Vad: Send + Sync {
     async fn is_speech(&self, audio_chunk: &[f32], sample_rate: u32) -> bool;
 
     /// Reset silence counter.
-    fn reset_silence_counter(&mut self);
+    fn reset_silence_counter(&self);
 
     /// Check if silence has exceeded threshold.
     fn silence_exceeded(&self) -> bool;
 
-    /// Reset VAD state for new session.
-    fn reset(&mut self);
+    /// Reset VAD state (model state + counters) for a new session.
+    fn reset(&self);
 }
 
 /// Trait for speech-to-text transcription.

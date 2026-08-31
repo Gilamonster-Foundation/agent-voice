@@ -23,10 +23,11 @@ use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-/// Piper phoneme ID conventions (see the piper project's phonemize step).
-const PAD_ID: i64 = 0; // '_'
-const BOS_ID: i64 = 1; // '^'
-const EOS_ID: i64 = 2; // '$'
+/// Piper's conventional marker IDs, used only when the voice's
+/// phoneme_id_map lacks the '^'/'_'/'$' entries.
+const DEFAULT_PAD_ID: i64 = 0; // '_'
+const DEFAULT_BOS_ID: i64 = 1; // '^'
+const DEFAULT_EOS_ID: i64 = 2; // '$'
 
 /// The subset of a Piper voice's `.onnx.json` config we need for inference.
 #[derive(Debug, Deserialize)]
@@ -68,6 +69,10 @@ struct Voice {
     noise_scale: f32,
     length_scale: f32,
     noise_w: f32,
+    sentence_silence_seconds: f32,
+    pad_id: i64,
+    bos_id: i64,
+    eos_id: i64,
 }
 
 impl Voice {
@@ -85,11 +90,23 @@ impl Voice {
             .and_then(|b| b.commit_from_file(model_path))
             .map_err(|e| TtsError::ModelLoadFailed(format!("loading {model_path:?}: {e}")))?;
 
-        let phoneme_id_map = voice_json
+        let phoneme_id_map: HashMap<char, Vec<i64>> = voice_json
             .phoneme_id_map
             .iter()
             .filter_map(|(k, v)| k.chars().next().map(|c| (c, v.clone())))
             .collect();
+
+        // Marker IDs come from the map like piper does (phonemeIdMap->at),
+        // so nonstandard voices keep working; 1/0/2 is only the fallback.
+        let marker = |c: char, default: i64| -> i64 {
+            phoneme_id_map
+                .get(&c)
+                .and_then(|v| v.first().copied())
+                .unwrap_or(default)
+        };
+        let pad_id = marker('_', DEFAULT_PAD_ID);
+        let bos_id = marker('^', DEFAULT_BOS_ID);
+        let eos_id = marker('$', DEFAULT_EOS_ID);
 
         let inference = voice_json.inference.as_ref();
         Ok(Self {
@@ -108,20 +125,24 @@ impl Voice {
                 .and_then(|i| i.length_scale)
                 .unwrap_or(config.length_scale),
             noise_w: inference.and_then(|i| i.noise_w).unwrap_or(config.noise_w),
+            sentence_silence_seconds: config.sentence_silence_seconds,
+            pad_id,
+            bos_id,
+            eos_id,
         })
     }
 
-    /// Map one sentence of phonemes to a Piper ID sequence:
-    /// BOS, then each phoneme's IDs followed by PAD, then EOS.
+    /// Map one sentence of phonemes to a Piper ID sequence matching piper's
+    /// interspersePad layout: [BOS, PAD, p1, PAD, p2, PAD, ..., EOS].
     fn phonemes_to_ids(&self, phonemes: &str) -> Vec<i64> {
-        let mut ids = vec![BOS_ID];
+        let mut ids = vec![self.bos_id, self.pad_id];
         for ch in phonemes.chars() {
             if let Some(mapped) = self.phoneme_id_map.get(&ch) {
                 ids.extend_from_slice(mapped);
-                ids.push(PAD_ID);
+                ids.push(self.pad_id);
             }
         }
-        ids.push(EOS_ID);
+        ids.push(self.eos_id);
         ids
     }
 
@@ -225,16 +246,19 @@ fn synthesize_impl(voice: &mut Option<Voice>, text: &str) -> Result<AudioBuffer,
     let phonemized = phonemize(text, &voice.espeak_voice)
         .ok_or_else(|| TtsError::SynthesisFailed("phonemization failed".to_string()))?;
 
+    let silence_samples =
+        (voice.sentence_silence_seconds * voice.sample_rate as f32).max(0.0) as usize;
     let mut samples = Vec::new();
     for sentence in 0..phonemized.num_sentences() {
         let Some(phonemes) = phonemized.get_phonemes_as_string(sentence) else {
             continue;
         };
         let ids = voice.phonemes_to_ids(&phonemes);
-        if ids.len() <= 2 {
-            continue; // only BOS/EOS — nothing to say
+        if ids.len() <= 3 {
+            continue; // only BOS/PAD/EOS — nothing to say
         }
         samples.extend(voice.infer(&ids)?);
+        samples.extend(std::iter::repeat(0.0f32).take(silence_samples));
     }
 
     if samples.is_empty() {

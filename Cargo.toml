@@ -28,8 +28,9 @@ ort = { version = "=2.0.0-rc.10", features = ["ndarray"] }
 voice_activity_detector = "0.2.1"
 ndarray = "0.16"
 
-# STT (Whisper)
-whisper-rs = "0.16"
+# STT (Whisper) — tracing_backend routes whisper.cpp/GGML logs through
+# `tracing` instead of raw stderr (which corrupts TUI / MCP-stdio hosts).
+whisper-rs = { version = "0.16", features = ["tracing_backend"] }
 tokenizers = "0.20"
 
 # TTS (Piper)

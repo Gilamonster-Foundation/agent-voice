@@ -43,7 +43,7 @@ struct AppState {
 
 /// Services container (shared across tasks)
 struct Services {
-    audio: Arc<AudioIOService>,
+    audio: Arc<RwLock<AudioIOService>>,
     vad: Arc<VadService>,
     stt: Arc<TranscribeService>,
     tts: Arc<TtsService>,
@@ -103,14 +103,30 @@ impl App {
     }
 }
 
+/// Restores the terminal on drop, so early `?` returns and panics inside
+/// the app cannot leave the user's shell in raw mode / alternate screen.
+struct TerminalGuard;
+
+impl TerminalGuard {
+    fn enter() -> Result<Self> {
+        crossterm::terminal::enable_raw_mode()?;
+        crossterm::execute!(io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
+        Ok(Self)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = crossterm::terminal::disable_raw_mode();
+        let _ = crossterm::execute!(io::stdout(), crossterm::terminal::LeaveAlternateScreen);
+    }
+}
+
 /// Run the TUI application
 pub async fn run() -> Result<()> {
-    // Setup terminal
-    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    crossterm::terminal::enable_raw_mode()?;
-    crossterm::execute!(io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
-
-    // Initialize services first
+    // Initialize services BEFORE touching the terminal: a failure here (no
+    // mic, missing model) must leave the shell untouched, not stuck in raw
+    // mode with the error swallowed by the alternate screen.
     let state = Arc::new(RwLock::new(AppState {
         status: "Initializing...".to_string(),
         logs: Vec::new(),
@@ -123,13 +139,12 @@ pub async fn run() -> Result<()> {
 
     let services = initialize_services(state.clone()).await?;
 
+    let _guard = TerminalGuard::enter()?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+
     let mut app = App::new(services, state);
-    let result = run_app(&mut terminal, &mut app).await;
-
-    crossterm::terminal::disable_raw_mode()?;
-    crossterm::execute!(io::stdout(), crossterm::terminal::LeaveAlternateScreen)?;
-
-    result
+    run_app(&mut terminal, &mut app).await
+    // _guard restores the terminal on every exit path, panics included.
 }
 
 async fn initialize_services(state: Arc<RwLock<AppState>>) -> Result<Services> {
@@ -187,7 +202,7 @@ async fn initialize_services(state: Arc<RwLock<AppState>>) -> Result<Services> {
     add_log(&state, "Services initialized successfully".to_string()).await;
 
     Ok(Services {
-        audio: Arc::new(audio),
+        audio: Arc::new(RwLock::new(audio)),
         vad: Arc::new(vad),
         stt: Arc::new(stt),
         tts: Arc::new(tts),
@@ -295,16 +310,29 @@ async fn run_app<B: ratatui::backend::Backend>(
                             app.prev_device().await;
                         }
                         KeyCode::Enter => {
-                            let device_name = {
+                            let selection = {
                                 let state = app.state.read().await;
                                 state
                                     .input_devices
                                     .get(state.selected_device)
-                                    .map(|d| d.name.clone())
+                                    .map(|d| (state.selected_device, d.name.clone()))
                             };
-                            if let Some(name) = device_name {
-                                add_log(&app.state, format!("Selected input device: {}", name)).await;
+                            if let Some((idx, name)) = selection {
+                                let config = AudioConfig {
+                                    device_index: Some(idx),
+                                    ..AudioConfig::default()
+                                };
+                                match AudioIOService::new(config) {
+                                    Ok(new_audio) => {
+                                        *app.services.audio.write().await = new_audio;
+                                        add_log(&app.state, format!("Switched input device: {}", name)).await;
+                                    }
+                                    Err(e) => {
+                                        add_log(&app.state, format!("Device switch failed: {}", e)).await;
+                                    }
+                                }
                             }
+                            app.mode = AppMode::Normal;
                         }
                         _ => {}
                     },
@@ -327,6 +355,8 @@ async fn listen_task(services: Services, state: Arc<RwLock<AppState>>) -> Result
     {
         let mut s = state.write().await;
         if s.is_listening {
+            drop(s);
+            add_log(&state, "Already listening; ignored".to_string()).await;
             return Ok(());
         }
         s.is_listening = true;
@@ -334,15 +364,15 @@ async fn listen_task(services: Services, state: Arc<RwLock<AppState>>) -> Result
 
     add_log(&state, "Started listening".to_string()).await;
 
-    let audio = services.audio.clone();
-    let vad = services.vad.clone();
-    let stt = services.stt.clone();
-
-    // Record until silence
-    let audio_buffer = audio.record_until_silence(vad.as_ref()).await;
-    let listen_result = stt.transcribe(audio_buffer).await;
-
-    add_log(&state, format!("Transcribed: {}", listen_result.transcript)).await;
+    // Inner closure so the is_listening flag is cleared on EVERY path,
+    // including recording errors.
+    let outcome = async {
+        let audio = services.audio.read().await;
+        let buffer = audio.record_until_silence(services.vad.as_ref()).await?;
+        drop(audio);
+        Ok::<_, anyhow::Error>(services.stt.transcribe(buffer).await)
+    }
+    .await;
 
     {
         let mut s = state.write().await;
@@ -350,13 +380,21 @@ async fn listen_task(services: Services, state: Arc<RwLock<AppState>>) -> Result
         s.status = "Ready".to_string();
     }
 
-    Ok(())
+    match outcome {
+        Ok(listen_result) => {
+            add_log(&state, format!("Transcribed: {}", listen_result.transcript)).await;
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 async fn speak_task(services: Services, state: Arc<RwLock<AppState>>, text: &str) -> Result<()> {
     {
         let mut s = state.write().await;
         if s.is_speaking {
+            drop(s);
+            add_log(&state, "Already speaking; ignored".to_string()).await;
             return Ok(());
         }
         s.is_speaking = true;
@@ -364,11 +402,15 @@ async fn speak_task(services: Services, state: Arc<RwLock<AppState>>, text: &str
 
     add_log(&state, format!("Speaking: {}", text)).await;
 
-    let audio = services.audio.clone();
-    let tts = services.tts.clone();
-
-    let audio_buffer = tts.synthesize(text).await?;
-    audio.play(audio_buffer).await?;
+    // Inner closure so the is_speaking flag is cleared on EVERY path — a `?`
+    // straight out of here used to leave the flag stuck true forever.
+    let outcome = async {
+        let audio_buffer = services.tts.synthesize(text).await?;
+        let audio = services.audio.read().await;
+        audio.play(audio_buffer).await?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
 
     {
         let mut s = state.write().await;
@@ -376,7 +418,7 @@ async fn speak_task(services: Services, state: Arc<RwLock<AppState>>, text: &str
         s.status = "Ready".to_string();
     }
 
-    Ok(())
+    outcome
 }
 
 async fn converse_task(services: Services, state: Arc<RwLock<AppState>>, text: &str) -> Result<()> {

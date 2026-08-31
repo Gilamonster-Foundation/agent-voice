@@ -5,8 +5,10 @@
 # Silero VAD and espeak-ng data are embedded in the binaries; nothing to fetch.
 set -euo pipefail
 
+# Paths must match what the Rust side (dirs::data_dir) resolves per-OS:
+# macOS ALWAYS uses ~/Library/Application Support (dirs ignores XDG there).
 case "$(uname -s)" in
-    Darwin) DATA_DIR="${XDG_DATA_HOME:-$HOME/Library/Application Support}" ;;
+    Darwin) DATA_DIR="$HOME/Library/Application Support" ;;
     Linux)  DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}" ;;
     MINGW*|MSYS*|CYGWIN*) DATA_DIR="${APPDATA:?APPDATA not set}" ;;
     *) echo "Unsupported platform: $(uname -s)" >&2; exit 1 ;;

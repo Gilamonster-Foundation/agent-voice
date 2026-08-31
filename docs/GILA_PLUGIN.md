@@ -111,9 +111,9 @@ gives voice today and Path B's facade API is the contract to build against.
 
 ## Platform notes
 
-| | Linux | macOS | Windows |
+| | Linux | macOS | Windows (x86_64 only) |
 |---|---|---|---|
 | Audio (cpal) | ALSA (`libasound2-dev` to build) | CoreAudio | WASAPI |
 | ONNX Runtime (`ort`) | prebuilt download | prebuilt download (incl. arm64) | prebuilt download |
 | Whisper (whisper.cpp) | CMake + gcc/clang | CMake + Xcode CLT (Accelerate) | CMake + MSVC |
-| Piper phonemizer | espeak-ng data embedded at build | same | same |
+| Piper phonemizer | espeak-ng data embedded at build | same | same (no arm64 prebuilt — Windows-on-ARM unsupported) |
