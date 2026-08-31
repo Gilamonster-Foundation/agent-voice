@@ -4,10 +4,9 @@
 use agent_voice_core::{AudioBuffer, ListenResult, Stt, SttConfig};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext};
+use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
 /// Command sent to the STT worker task.
 enum SttCommand {
@@ -17,11 +16,9 @@ enum SttCommand {
         language: String,
         response: tokio::sync::oneshot::Sender<Result<String, anyhow::Error>>,
     },
-    /// Shutdown the worker.
-    Shutdown,
 }
 
-/// Handle to the STT worker task.
+/// Handle to the STT worker thread.
 struct SttWorkerHandle {
     sender: mpsc::Sender<SttCommand>,
 }
@@ -31,25 +28,38 @@ impl SttWorkerHandle {
     fn new(model_path: PathBuf) -> Result<Self, anyhow::Error> {
         let (tx, mut rx) = mpsc::channel::<SttCommand>(10);
 
-        // Spawn the worker task
-        tokio::task::spawn_blocking(move || {
-            // Create Whisper context in this thread
-            info!("Loading Whisper model from {:?}", model_path);
-            let context = WhisperContext::new(model_path.to_str().unwrap())
-                .expect("Failed to load Whisper model");
-            info!("Whisper model loaded");
-
-            // Worker loop
-            while let Some(cmd) = rx.blocking_recv() {
-                match cmd {
-                    SttCommand::Transcribe { audio, language, response } => {
-                        let result = Self::run_transcription(&context, &audio, &language);
-                        let _ = response.send(result);
+        std::thread::Builder::new()
+            .name("agent-voice-stt".to_string())
+            .spawn(move || {
+                info!("Loading Whisper model from {:?}", model_path);
+                let context = match WhisperContext::new_with_params(
+                    &model_path,
+                    WhisperContextParameters::default(),
+                ) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        // Answer every request with the load error rather than
+                        // leaving callers waiting on a dead worker.
+                        while let Some(SttCommand::Transcribe { response, .. }) =
+                            rx.blocking_recv()
+                        {
+                            let _ = response
+                                .send(Err(anyhow::anyhow!("Whisper model failed to load: {e}")));
+                        }
+                        return;
                     }
-                    SttCommand::Shutdown => break,
+                };
+                info!("Whisper model loaded");
+
+                while let Some(cmd) = rx.blocking_recv() {
+                    match cmd {
+                        SttCommand::Transcribe { audio, language, response } => {
+                            let result = Self::run_transcription(&context, &audio, &language);
+                            let _ = response.send(result);
+                        }
+                    }
                 }
-            }
-        });
+            })?;
 
         Ok(Self { sender: tx })
     }
@@ -76,13 +86,15 @@ impl SttWorkerHandle {
         state.full(params, audio)?;
 
         // Get the transcribed text
-        let num_segments = state.full_n_segments().unwrap_or(0);
+        let num_segments = state.full_n_segments();
         let mut text = String::new();
 
         for i in 0..num_segments {
-            if let Ok(segment) = state.full_get_segment_text(i) {
-                text.push_str(&segment);
-                text.push(' ');
+            if let Some(segment) = state.get_segment(i) {
+                if let Ok(s) = segment.to_str() {
+                    text.push_str(s);
+                    text.push(' ');
+                }
             }
         }
 
@@ -103,19 +115,18 @@ impl SttWorkerHandle {
 pub struct TranscribeService {
     config: SttConfig,
     worker: SttWorkerHandle,
-    model_path: PathBuf,
 }
 
 impl TranscribeService {
     /// Create a new transcription service with the given config.
     pub fn new(config: SttConfig) -> Result<Self, anyhow::Error> {
         let model_path = Self::resolve_model_path(&config.model_size)?;
-        let worker = SttWorkerHandle::new(model_path.clone())?;
-        Ok(Self { config, worker, model_path })
+        let worker = SttWorkerHandle::new(model_path)?;
+        Ok(Self { config, worker })
     }
 
     /// Create with default config.
-    pub fn default() -> Result<Self, anyhow::Error> {
+    pub fn with_defaults() -> Result<Self, anyhow::Error> {
         Self::new(SttConfig::default())
     }
 

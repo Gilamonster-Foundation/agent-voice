@@ -7,11 +7,9 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 agent-voice-core = { path = "../agent-voice-core" }
-onnxruntime = { workspace = true }
-ndarray = { workspace = true }
+voice_activity_detector = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
-dirs = { workspace = true }
 async-trait = { workspace = true }

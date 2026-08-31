@@ -1,5 +1,10 @@
-[target.aarch64-apple-darwin]
-rustflags = [
-  "-L", "/opt/homebrew/Cellar/onnxruntime/1.29.0_2/lib",
-  "-l", "onnxruntime",
-]
+# piper-phonemize's build script locates the espeak-ng data archive produced
+# by piper-phonemize-sys by walking up from OUT_DIR to a directory literally
+# named "target". The user-global config points target-dir at ~/.cargo-target,
+# which defeats that search and breaks the build — so this workspace pins the
+# conventional in-repo target dir.
+#
+# ONNX Runtime comes from the `ort` crate's download-binaries feature on all
+# platforms; do NOT add -L/-l rustflags for a system onnxruntime here.
+[build]
+target-dir = "target"

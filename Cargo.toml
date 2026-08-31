@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "agent-voice",
     "agent-voice-core",
     "agent-voice-audio",
     "agent-voice-vad",
@@ -19,12 +20,16 @@ rubato = "5"
 audioadapter-buffers = "5"
 hound = "3.5"
 
-# VAD
-onnxruntime = { version = "0.0.14", features = ["model-fetching"] }
+# VAD / ONNX inference
+# ort pinned to the exact version voice_activity_detector uses so the tree
+# links a single ONNX Runtime. download-binaries (default) covers
+# Linux/macOS/Windows.
+ort = { version = "=2.0.0-rc.10", features = ["ndarray"] }
+voice_activity_detector = "0.2.1"
 ndarray = "0.16"
 
 # STT (Whisper)
-whisper-rs = "0.8"
+whisper-rs = "0.16"
 tokenizers = "0.20"
 
 # TTS (Piper)

@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          - os: macos-latest
+          # Windows is a supported target but its piper-phonemize-sys build
+          # (espeak-ng from source) is still being shaken out — report, don't gate.
+          - os: windows-latest
+            experimental: true
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental || false }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ALSA headers (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --workspace --features agent-voice/mcp
+
+      - name: Test
+        run: cargo test --workspace --features agent-voice/mcp
+
+      - name: Clippy
+        run: cargo clippy --workspace --features agent-voice/mcp -- -D warnings
+        # Lint debt is tracked but not yet zero; advisory for now.
+        continue-on-error: true

@@ -3,7 +3,7 @@
 use agent_voice_audio::AudioIOService;
 use agent_voice_conversation::ConversationService;
 use agent_voice_core::{
-    AudioBuffer, AudioConfig, AudioIO, AudioDevice, ConversationConfig, Stt, SttConfig, Tts, TtsConfig, Vad, VadConfig,
+    AudioBuffer, AudioConfig, AudioIO, Conversation, ConversationConfig, Stt, SttConfig, Tts, TtsConfig, VadConfig,
 };
 use rmcp::{
     handler::server::{router::tool::ToolRouter, tool::Parameters},
@@ -178,10 +178,13 @@ impl VoiceMcpServer {
     #[tool(description = "Send a message to the LLM and get a response")]
     async fn converse(&self, params: Parameters<ConverseRequest>) -> Result<CallToolResult, rmcp::ErrorData> {
         let params = params.0;
-        // The Conversation trait requires &mut self, but we only have &self from the read lock.
-        // For now, return an error indicating this needs interior mutability
-        let _ = params;
-        Ok(CallToolResult::error(vec![Content::text("Conversation service requires &mut access; not yet implemented for shared access")]))
+        let mut conversation_guard = self.conversation_service.write().await;
+        let conversation = match conversation_guard.as_mut() {
+            Some(c) => c,
+            None => return Ok(CallToolResult::error(vec![Content::text("Conversation service not initialized")])),
+        };
+        let response = conversation.send(&params.message).await;
+        Ok(CallToolResult::success(vec![Content::text(response)]))
     }
 }
 

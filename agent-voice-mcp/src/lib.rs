@@ -2,4 +2,4 @@
 
 pub mod server;
 
-pub use server::run_stdio;
+pub use server::{run_stdio, VoiceMcpServer};

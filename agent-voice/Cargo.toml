@@ -1,0 +1,29 @@
+[package]
+name = "agent-voice"
+version = "0.1.0"
+edition = "2021"
+description = "Local voice stack (capture, VAD, Whisper STT, Piper TTS) with an embeddable facade and optional MCP server — the crate an agent host builds in as a plugin"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+# Pull in the MCP server so a host can also expose the stack over MCP
+# (or run it out-of-process via the agent-voice-mcp / agent-voice-daemon
+# binaries with no feature at all).
+mcp = ["dep:agent-voice-mcp"]
+
+[dependencies]
+agent-voice-core = { path = "../agent-voice-core" }
+agent-voice-audio = { path = "../agent-voice-audio" }
+agent-voice-vad = { path = "../agent-voice-vad" }
+agent-voice-stt = { path = "../agent-voice-stt" }
+agent-voice-tts = { path = "../agent-voice-tts" }
+agent-voice-mcp = { path = "../agent-voice-mcp", optional = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+toml = { workspace = true }

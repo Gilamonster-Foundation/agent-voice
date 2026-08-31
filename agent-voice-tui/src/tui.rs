@@ -65,8 +65,6 @@ struct App {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppMode {
     Normal,
-    Listening,
-    Speaking,
     InputSpeak,
     InputConverse,
     DeviceSelection,
@@ -86,38 +84,15 @@ impl App {
         }
     }
 
-    fn add_log(&self, msg: String) {
-        let mut state = self.state.blocking_write();
-        state.logs.push(msg);
-        if state.logs.len() > 100 {
-            state.logs.remove(0);
-        }
-    }
-
-    async fn set_status(&self, status: &str) {
+    async fn next_device(&self) {
         let mut state = self.state.write().await;
-        state.status = status.to_string();
-    }
-
-    async fn set_state_listening(&self, listening: bool) {
-        let mut state = self.state.write().await;
-        state.is_listening = listening;
-    }
-
-    async fn set_state_speaking(&self, speaking: bool) {
-        let mut state = self.state.write().await;
-        state.is_speaking = speaking;
-    }
-
-    fn next_device(&self) {
-        let mut state = self.state.blocking_write();
         if !state.input_devices.is_empty() {
             state.selected_device = (state.selected_device + 1) % state.input_devices.len();
         }
     }
 
-    fn prev_device(&self) {
-        let mut state = self.state.blocking_write();
+    async fn prev_device(&self) {
+        let mut state = self.state.write().await;
         if !state.input_devices.is_empty() {
             if state.selected_device == 0 {
                 state.selected_device = state.input_devices.len() - 1;
@@ -158,12 +133,7 @@ pub async fn run() -> Result<()> {
 }
 
 async fn initialize_services(state: Arc<RwLock<AppState>>) -> Result<Services> {
-    let add_log = |msg: String| {
-        let mut s = state.blocking_write();
-        s.logs.push(msg);
-    };
-
-    add_log("Initializing services...".to_string());
+    add_log(&state, "Initializing services...".to_string()).await;
     {
         let mut s = state.write().await;
         s.status = "Initializing audio...".to_string();
@@ -214,7 +184,7 @@ async fn initialize_services(state: Arc<RwLock<AppState>>) -> Result<Services> {
         let mut s = state.write().await;
         s.status = "Services ready".to_string();
     }
-    add_log("Services initialized successfully".to_string());
+    add_log(&state, "Services initialized successfully".to_string()).await;
 
     Ok(Services {
         audio: Arc::new(audio),
@@ -243,6 +213,11 @@ async fn run_app<B: ratatui::backend::Backend>(
 
         terminal.draw(|f| ui(f, &logs, &input_devices, &output_devices, selected_device, &status, app.mode, is_listening, is_speaking))?;
 
+        // Poll with a timeout so background tasks (listen/speak) can update
+        // the status line without waiting for a keypress to trigger a redraw.
+        if !event::poll(std::time::Duration::from_millis(100))? {
+            continue;
+        }
         if let CrosstermEvent::Key(key) = event::read()? {
             if key.kind == KeyEventKind::Press {
                 match app.mode {
@@ -255,7 +230,7 @@ async fn run_app<B: ratatui::backend::Backend>(
                             let state_for_error = app.state.clone();
                             tokio::spawn(async move {
                                 if let Err(e) = listen_task(services, state).await {
-                                    add_log_blocking(&state_for_error, format!("Listen error: {}", e));
+                                    add_log(&state_for_error, format!("Listen error: {}", e)).await;
                                 }
                             });
                         }
@@ -285,12 +260,10 @@ async fn run_app<B: ratatui::backend::Backend>(
                                 tokio::spawn(async move {
                                     if mode == AppMode::InputSpeak {
                                         if let Err(e) = speak_task(services, state, &text).await {
-                                            add_log_blocking(&state_for_error, format!("Speak error: {}", e));
+                                            add_log(&state_for_error, format!("Speak error: {}", e)).await;
                                         }
-                                    } else {
-                                        if let Err(e) = converse_task(services, state, &text).await {
-                                            add_log_blocking(&state_for_error, format!("Converse error: {}", e));
-                                        }
+                                    } else if let Err(e) = converse_task(services, state, &text).await {
+                                        add_log(&state_for_error, format!("Converse error: {}", e)).await;
                                     }
                                 });
                             }
@@ -316,24 +289,25 @@ async fn run_app<B: ratatui::backend::Backend>(
                             app.mode = AppMode::Normal;
                         }
                         KeyCode::Down | KeyCode::Char('j') => {
-                            app.next_device();
+                            app.next_device().await;
                         }
                         KeyCode::Up | KeyCode::Char('k') => {
-                            app.prev_device();
+                            app.prev_device().await;
                         }
                         KeyCode::Enter => {
-                            let state = app.state.blocking_read();
-                            if let Some(device) = state.input_devices.get(state.selected_device) {
-                                let device_name = device.name.clone();
-                                drop(state);
-                                add_log_blocking(&app.state, format!("Selected input device: {}", device_name));
+                            let device_name = {
+                                let state = app.state.read().await;
+                                state
+                                    .input_devices
+                                    .get(state.selected_device)
+                                    .map(|d| d.name.clone())
+                            };
+                            if let Some(name) = device_name {
+                                add_log(&app.state, format!("Selected input device: {}", name)).await;
                             }
                         }
                         _ => {}
                     },
-                    AppMode::Listening | AppMode::Speaking => {
-                        // Ignore keys while listening/speaking
-                    }
                 }
             }
         }
@@ -341,8 +315,8 @@ async fn run_app<B: ratatui::backend::Backend>(
     Ok(())
 }
 
-fn add_log_blocking(state: &Arc<RwLock<AppState>>, msg: String) {
-    let mut s = state.blocking_write();
+async fn add_log(state: &Arc<RwLock<AppState>>, msg: String) {
+    let mut s = state.write().await;
     s.logs.push(msg);
     if s.logs.len() > 100 {
         s.logs.remove(0);
@@ -358,7 +332,7 @@ async fn listen_task(services: Services, state: Arc<RwLock<AppState>>) -> Result
         s.is_listening = true;
     }
 
-    add_log_blocking(&state, "Started listening".to_string());
+    add_log(&state, "Started listening".to_string()).await;
 
     let audio = services.audio.clone();
     let vad = services.vad.clone();
@@ -368,7 +342,7 @@ async fn listen_task(services: Services, state: Arc<RwLock<AppState>>) -> Result
     let audio_buffer = audio.record_until_silence(vad.as_ref()).await;
     let listen_result = stt.transcribe(audio_buffer).await;
 
-    add_log_blocking(&state, format!("Transcribed: {}", listen_result.transcript));
+    add_log(&state, format!("Transcribed: {}", listen_result.transcript)).await;
 
     {
         let mut s = state.write().await;
@@ -388,7 +362,7 @@ async fn speak_task(services: Services, state: Arc<RwLock<AppState>>, text: &str
         s.is_speaking = true;
     }
 
-    add_log_blocking(&state, format!("Speaking: {}", text));
+    add_log(&state, format!("Speaking: {}", text)).await;
 
     let audio = services.audio.clone();
     let tts = services.tts.clone();
@@ -406,14 +380,14 @@ async fn speak_task(services: Services, state: Arc<RwLock<AppState>>, text: &str
 }
 
 async fn converse_task(services: Services, state: Arc<RwLock<AppState>>, text: &str) -> Result<()> {
-    add_log_blocking(&state, format!("Conversing: {}", text));
+    add_log(&state, format!("Conversing: {}", text)).await;
 
     let response = {
         let mut conversation = services.conversation.write().await;
         conversation.send(text).await
     };
 
-    add_log_blocking(&state, format!("Response: {}", response));
+    add_log(&state, format!("Response: {}", response)).await;
 
     // Also speak the response
     speak_task(services, state, &response).await?;
@@ -444,8 +418,6 @@ fn ui(
     // Status bar
     let status_style = match mode {
         AppMode::Normal => Style::default().fg(Color::Green),
-        AppMode::Listening => Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        AppMode::Speaking => Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
         AppMode::InputSpeak | AppMode::InputConverse => Style::default().fg(Color::Magenta),
         AppMode::DeviceSelection => Style::default().fg(Color::Blue),
     };
@@ -559,12 +531,6 @@ fn ui(
             Span::raw(" Select  "),
             Span::styled("q/Esc", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
             Span::raw(" Back"),
-        ],
-        AppMode::Listening => vec![
-            Span::styled("Listening...", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-        ],
-        AppMode::Speaking => vec![
-            Span::styled("Speaking...", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
         ],
     };
 

@@ -1,12 +1,167 @@
-//! TTSService implementation using Piper TTS via ONNX runtime.
-//! Uses a channel-based architecture to avoid Send/Sync issues with onnxruntime Session.
+//! TTSService implementation using Piper TTS via ONNX Runtime (`ort`).
+//!
+//! Piper inference pipeline:
+//! 1. espeak-ng phonemizes text into IPA phoneme strings (per sentence).
+//! 2. Each phoneme codepoint maps to model IDs through the voice's
+//!    `.onnx.json` `phoneme_id_map`, interspersed with PAD and wrapped in
+//!    BOS/EOS markers.
+//! 3. The ONNX model turns the ID sequence into f32 audio samples.
+//!
+//! The ONNX session runs on a dedicated worker thread (a `Session::run` takes
+//! `&mut self` and blocks), reached over a channel, so the service is cheap to
+//! share and safe to construct outside a tokio runtime.
 
 use agent_voice_core::{AudioBuffer, SayResult, Tts, TtsConfig, TtsError};
 use async_trait::async_trait;
-use onnxruntime::{environment::Environment, GraphOptimizationLevel, LoggingLevel};
-use piper_phonemize::{initialize, phonemize};
-use std::path::PathBuf;
+use ort::session::builder::GraphOptimizationLevel;
+use ort::session::Session;
+use ort::value::Tensor;
+use piper_phonemize::phonemize;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
+use tracing::{info, warn};
+
+/// Piper phoneme ID conventions (see the piper project's phonemize step).
+const PAD_ID: i64 = 0; // '_'
+const BOS_ID: i64 = 1; // '^'
+const EOS_ID: i64 = 2; // '$'
+
+/// The subset of a Piper voice's `.onnx.json` config we need for inference.
+#[derive(Debug, Deserialize)]
+struct VoiceJson {
+    audio: VoiceAudio,
+    #[serde(default)]
+    espeak: Option<VoiceEspeak>,
+    #[serde(default)]
+    inference: Option<VoiceInference>,
+    #[serde(default)]
+    num_speakers: Option<u32>,
+    phoneme_id_map: HashMap<String, Vec<i64>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VoiceAudio {
+    sample_rate: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct VoiceEspeak {
+    voice: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct VoiceInference {
+    noise_scale: Option<f32>,
+    length_scale: Option<f32>,
+    noise_w: Option<f32>,
+}
+
+/// A loaded Piper voice: ONNX session plus the config that drives it.
+struct Voice {
+    session: Session,
+    espeak_voice: String,
+    phoneme_id_map: HashMap<char, Vec<i64>>,
+    sample_rate: u32,
+    num_speakers: u32,
+    noise_scale: f32,
+    length_scale: f32,
+    noise_w: f32,
+}
+
+impl Voice {
+    fn load(model_path: &Path, config: &TtsConfig) -> Result<Self, TtsError> {
+        let json_path = PathBuf::from(format!("{}.json", model_path.display()));
+        let json_text = std::fs::read_to_string(&json_path).map_err(|e| {
+            TtsError::ModelLoadFailed(format!("reading voice config {json_path:?}: {e}"))
+        })?;
+        let voice_json: VoiceJson = serde_json::from_str(&json_text).map_err(|e| {
+            TtsError::ModelLoadFailed(format!("parsing voice config {json_path:?}: {e}"))
+        })?;
+
+        let session = Session::builder()
+            .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level1))
+            .and_then(|b| b.commit_from_file(model_path))
+            .map_err(|e| TtsError::ModelLoadFailed(format!("loading {model_path:?}: {e}")))?;
+
+        let phoneme_id_map = voice_json
+            .phoneme_id_map
+            .iter()
+            .filter_map(|(k, v)| k.chars().next().map(|c| (c, v.clone())))
+            .collect();
+
+        let inference = voice_json.inference.as_ref();
+        Ok(Self {
+            session,
+            espeak_voice: voice_json
+                .espeak
+                .map(|e| e.voice)
+                .unwrap_or_else(|| "en-us".to_string()),
+            phoneme_id_map,
+            sample_rate: voice_json.audio.sample_rate,
+            num_speakers: voice_json.num_speakers.unwrap_or(1),
+            noise_scale: inference
+                .and_then(|i| i.noise_scale)
+                .unwrap_or(config.noise_scale),
+            length_scale: inference
+                .and_then(|i| i.length_scale)
+                .unwrap_or(config.length_scale),
+            noise_w: inference.and_then(|i| i.noise_w).unwrap_or(config.noise_w),
+        })
+    }
+
+    /// Map one sentence of phonemes to a Piper ID sequence:
+    /// BOS, then each phoneme's IDs followed by PAD, then EOS.
+    fn phonemes_to_ids(&self, phonemes: &str) -> Vec<i64> {
+        let mut ids = vec![BOS_ID];
+        for ch in phonemes.chars() {
+            if let Some(mapped) = self.phoneme_id_map.get(&ch) {
+                ids.extend_from_slice(mapped);
+                ids.push(PAD_ID);
+            }
+        }
+        ids.push(EOS_ID);
+        ids
+    }
+
+    /// Run the model over one phoneme-ID sequence and return audio samples.
+    fn infer(&mut self, phoneme_ids: &[i64]) -> Result<Vec<f32>, TtsError> {
+        let n = phoneme_ids.len() as i64;
+        let input = Tensor::from_array(([1_i64, n], phoneme_ids.to_vec()))
+            .map_err(|e| TtsError::SynthesisFailed(format!("input tensor: {e}")))?;
+        let input_lengths = Tensor::from_array(([1_i64], vec![n]))
+            .map_err(|e| TtsError::SynthesisFailed(format!("input_lengths tensor: {e}")))?;
+        let scales = Tensor::from_array((
+            [3_i64],
+            vec![self.noise_scale, self.length_scale, self.noise_w],
+        ))
+        .map_err(|e| TtsError::SynthesisFailed(format!("scales tensor: {e}")))?;
+
+        let outputs = if self.num_speakers > 1 {
+            let sid = Tensor::from_array(([1_i64], vec![0_i64]))
+                .map_err(|e| TtsError::SynthesisFailed(format!("sid tensor: {e}")))?;
+            self.session.run(ort::inputs! {
+                "input" => input,
+                "input_lengths" => input_lengths,
+                "scales" => scales,
+                "sid" => sid,
+            })
+        } else {
+            self.session.run(ort::inputs! {
+                "input" => input,
+                "input_lengths" => input_lengths,
+                "scales" => scales,
+            })
+        }
+        .map_err(|e| TtsError::SynthesisFailed(format!("inference failed: {e}")))?;
+
+        let (_, samples) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| TtsError::SynthesisFailed(format!("extracting output: {e}")))?;
+        Ok(samples.to_vec())
+    }
+}
 
 #[derive(Debug)]
 enum TtsRequest {
@@ -14,167 +169,113 @@ enum TtsRequest {
         text: String,
         respond: tokio::sync::oneshot::Sender<Result<AudioBuffer, TtsError>>,
     },
-    Speak {
-        text: String,
-        respond: tokio::sync::oneshot::Sender<SayResult>,
-    },
-    Shutdown,
 }
 
-/// Handle to the TTS worker task.
+/// Handle to the TTS worker thread.
 struct TtsWorkerHandle {
     sender: mpsc::Sender<TtsRequest>,
 }
 
 impl TtsWorkerHandle {
-    /// Create a new TTS worker and return a handle.
     fn new(config: TtsConfig) -> Result<Self, TtsError> {
         let (tx, mut rx) = mpsc::channel::<TtsRequest>(100);
 
-        // Spawn the worker task
-        tokio::task::spawn_blocking(move || {
-            // Create environment and load model in this thread
-            let environment = Environment::builder()
-                .with_name("piper-tts")
-                .with_log_level(LoggingLevel::Warning)
-                .build()
-                .expect("Failed to create ONNX environment");
-
-            // Load model
-            let model_path = config.model_path.clone()
-                .unwrap_or_else(|| "models/piper/voice.onnx".to_string());
-            let model_path = PathBuf::from(model_path);
-            
-            let mut session = if model_path.exists() {
-                match environment
-                    .new_session_builder()
-                    .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Basic))
-                    .and_then(|b| b.with_model_from_file(&model_path))
-                {
-                    Ok(s) => {
-                        eprintln!("Piper TTS model loaded from {:?}", model_path);
-                        Some(s)
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to load TTS model: {}", e);
+        std::thread::Builder::new()
+            .name("agent-voice-tts".to_string())
+            .spawn(move || {
+                let mut voice = match resolve_model_path(&config) {
+                    Some(path) => match Voice::load(&path, &config) {
+                        Ok(v) => {
+                            info!("Piper TTS voice loaded from {path:?}");
+                            Some(v)
+                        }
+                        Err(e) => {
+                            warn!("Failed to load Piper TTS voice: {e}");
+                            None
+                        }
+                    },
+                    None => {
+                        warn!("No Piper TTS model found (set TtsConfig.model_path)");
                         None
                     }
-                }
-            } else {
-                eprintln!("Piper TTS model not found at {:?}", model_path);
-                None
-            };
+                };
 
-            // Initialize phonemizer
-            let data_path = std::env::var("ESPEAK_NG_DATA_PATH")
-                .unwrap_or_else(|_| "/opt/homebrew/Cellar/espeak-ng/1.52.0/share/espeak-ng-data".to_string());
-            let data_dir = std::path::Path::new(&data_path);
-            let phonemize_initialized = if data_dir.exists() {
-                initialize(data_path.as_str()).is_ok()
-            } else {
-                false
-            };
-
-            // Worker loop
-            while let Some(cmd) = rx.blocking_recv() {
-                match cmd {
-                    TtsRequest::Synthesize { text, respond } => {
-                        let result = Self::synthesize_impl(
-                            &mut session,
-                            &config,
-                            phonemize_initialized,
-                            &text,
-                            &config.voice,
-                        );
-                        let _ = respond.send(result);
+                // Phonemization needs no setup: piper-phonemize embeds the
+                // espeak-ng data and auto-initializes on first use.
+                while let Some(cmd) = rx.blocking_recv() {
+                    match cmd {
+                        TtsRequest::Synthesize { text, respond } => {
+                            let result = synthesize_impl(&mut voice, &text);
+                            let _ = respond.send(result);
+                        }
                     }
-                    TtsRequest::Speak { text, respond } => {
-                        let result = Self::synthesize_impl(
-                            &mut session,
-                            &config,
-                            phonemize_initialized,
-                            &text,
-                            &config.voice,
-                        );
-                        let say_result = match result {
-                            Ok(_buffer) => SayResult::ok(text),
-                            Err(e) => SayResult::err(text, e.to_string()),
-                        };
-                        let _ = respond.send(say_result);
-                    }
-                    TtsRequest::Shutdown => break,
                 }
-            }
-        });
+            })
+            .map_err(|e| TtsError::SynthesisFailed(format!("spawning TTS worker: {e}")))?;
 
         Ok(Self { sender: tx })
     }
+}
 
-    fn synthesize_impl(
-        session: &mut Option<onnxruntime::session::Session>,
-        config: &TtsConfig,
-        phonemize_initialized: bool,
-        text: &str,
-        voice: &str,
-    ) -> Result<AudioBuffer, TtsError> {
-        let session = session.as_mut()
-            .ok_or_else(|| TtsError::SynthesisFailed("Session not initialized".to_string()))?;
+fn synthesize_impl(voice: &mut Option<Voice>, text: &str) -> Result<AudioBuffer, TtsError> {
+    let voice = voice
+        .as_mut()
+        .ok_or_else(|| TtsError::ModelLoadFailed("TTS voice not loaded".to_string()))?;
 
-        // Phonemize the text
-        if !phonemize_initialized {
-            return Err(TtsError::SynthesisFailed("Phonemizer not initialized".to_string()));
+    let phonemized = phonemize(text, &voice.espeak_voice)
+        .ok_or_else(|| TtsError::SynthesisFailed("phonemization failed".to_string()))?;
+
+    let mut samples = Vec::new();
+    for sentence in 0..phonemized.num_sentences() {
+        let Some(phonemes) = phonemized.get_phonemes_as_string(sentence) else {
+            continue;
+        };
+        let ids = voice.phonemes_to_ids(&phonemes);
+        if ids.len() <= 2 {
+            continue; // only BOS/EOS — nothing to say
         }
-        
-        let result = phonemize(text, voice)
-            .ok_or_else(|| TtsError::SynthesisFailed("Phonemization failed".to_string()))?;
-
-        let phoneme_ids: Vec<i64> = result.get_phonemes(0)
-            .ok_or_else(|| TtsError::SynthesisFailed("No phonemes generated".to_string()))?
-            .into_iter()
-            .map(|x| x as i64)
-            .collect();
-
-        if phoneme_ids.is_empty() {
-            return Err(TtsError::SynthesisFailed("Empty phoneme sequence".to_string()));
-        }
-
-        // Prepare input tensors
-        let input_ids_len = phoneme_ids.len() as i64;
-        let scales = vec![
-            config.length_scale, 
-            config.noise_scale, 
-            config.noise_w
-        ];
-
-        // Note: session.run requires all inputs to be same type. Cast i64 to f32.
-        let input_ids_f32: Vec<f32> = phoneme_ids.iter().map(|&x| x as f32).collect();
-        let input_ids_arr = onnxruntime::ndarray::Array1::from(input_ids_f32)
-            .insert_axis(onnxruntime::ndarray::Axis(0));
-        
-        let scales_arr = onnxruntime::ndarray::Array1::from(scales)
-            .insert_axis(onnxruntime::ndarray::Axis(0));
-        
-        let seq_len_f32 = vec![input_ids_len as f32];
-        let seq_len_arr = onnxruntime::ndarray::Array1::from(seq_len_f32)
-            .insert_axis(onnxruntime::ndarray::Axis(0));
-
-        let inputs = vec![
-            input_ids_arr.into_dyn(),
-            scales_arr.into_dyn(),
-            seq_len_arr.into_dyn(),
-        ];
-
-        let outputs = session.run(inputs)
-            .map_err(|e| TtsError::SynthesisFailed(format!("Inference failed: {}", e)))?;
-
-        let output = &outputs[0];
-        let audio_samples: Vec<f32> = output.iter().copied().collect();
-
-        Ok(AudioBuffer {
-            samples: audio_samples,
-            sample_rate: config.sample_rate,
-        })
+        samples.extend(voice.infer(&ids)?);
     }
+
+    if samples.is_empty() {
+        return Err(TtsError::SynthesisFailed(
+            "no audio produced (empty phoneme sequence)".to_string(),
+        ));
+    }
+
+    Ok(AudioBuffer {
+        sample_rate: voice.sample_rate,
+        samples,
+    })
+}
+
+/// Find the Piper ONNX model to load. Checked in order:
+/// 1. `TtsConfig.model_path`
+/// 2. `<data dir>/agent-voice/models/piper/<voice>.onnx`
+/// 3. `./models/piper/voice.onnx` (repo-local development layout)
+fn resolve_model_path(config: &TtsConfig) -> Option<PathBuf> {
+    if let Some(ref p) = config.model_path {
+        let p = PathBuf::from(p);
+        if p.exists() {
+            return Some(p);
+        }
+        warn!("Configured TTS model_path {p:?} does not exist");
+    }
+    if let Some(data) = dirs::data_dir() {
+        let p = data
+            .join("agent-voice")
+            .join("models")
+            .join("piper")
+            .join(format!("{}.onnx", config.voice));
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    let dev = PathBuf::from("models/piper/voice.onnx");
+    if dev.exists() {
+        return Some(dev);
+    }
+    None
 }
 
 pub struct TtsService {
@@ -192,23 +293,26 @@ impl TtsService {
 impl Tts for TtsService {
     async fn synthesize(&self, text: &str) -> Result<AudioBuffer, TtsError> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.worker.sender.send(TtsRequest::Synthesize {
-            text: text.to_string(),
-            respond: tx,
-        }).await.map_err(|_| TtsError::SynthesisFailed("Worker channel closed".to_string()))?;
-        
-        rx.await.map_err(|_| TtsError::SynthesisFailed("Worker response dropped".to_string()))?
+        self.worker
+            .sender
+            .send(TtsRequest::Synthesize {
+                text: text.to_string(),
+                respond: tx,
+            })
+            .await
+            .map_err(|_| TtsError::SynthesisFailed("Worker channel closed".to_string()))?;
+
+        rx.await
+            .map_err(|_| TtsError::SynthesisFailed("Worker response dropped".to_string()))?
     }
 
-    async fn speak(&self, text: &str, _audio: &dyn agent_voice_core::AudioIO) -> SayResult {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        if let Err(_) = self.worker.sender.send(TtsRequest::Speak {
-            text: text.to_string(),
-            respond: tx,
-        }).await {
-            return SayResult::err(text.to_string(), "Worker channel closed".to_string());
+    async fn speak(&self, text: &str, audio: &dyn agent_voice_core::AudioIO) -> SayResult {
+        match self.synthesize(text).await {
+            Ok(buffer) => match audio.play(buffer).await {
+                Ok(()) => SayResult::ok(text.to_string()),
+                Err(e) => SayResult::err(text.to_string(), format!("playback failed: {e}")),
+            },
+            Err(e) => SayResult::err(text.to_string(), e.to_string()),
         }
-        
-        rx.await.unwrap_or_else(|_| SayResult::err(text.to_string(), "Worker response dropped".to_string()))
     }
 }
