@@ -2,7 +2,7 @@
 //!
 //! Usage: cargo run -p agent-voice-tts --example say_to_wav -- "Hello world" out.wav
 
-use agent_voice_core::{Tts, TtsConfig};
+use agent_voice_core::{Tts, VoiceSettings};
 use agent_voice_tts::TtsService;
 
 #[tokio::main]
@@ -13,7 +13,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| "Hello from agent voice.".to_string());
     let out = args.next().unwrap_or_else(|| "out.wav".to_string());
 
-    let tts = TtsService::new(TtsConfig::default())?;
+    let tts = TtsService::new(VoiceSettings::load()?.tts)?;
     let buffer = tts.synthesize(&text).await?;
     eprintln!(
         "Synthesized {} samples at {} Hz ({:.2}s)",
