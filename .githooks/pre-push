@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# pre-push hook for agent-voice — the local mirror of CI.
+#
+# PIPELINE PARITY: this hook mirrors .github/workflows/ci.yml (build-test job):
+#   cargo build  --workspace --features agent-voice/mcp
+#   cargo test   --workspace --features agent-voice/mcp
+#   cargo clippy --workspace --features agent-voice/mcp -- -D warnings   (advisory, as in CI)
+# When editing this hook, update the workflow to match, and vice-versa.
+#
+# Install: git config core.hooksPath .githooks
+# Do NOT skip with --no-verify; fix the failure instead.
+set -euo pipefail
+
+# Everything this hook prints goes to stderr. Over HTTPS git's remote helper
+# owns stdout, and a stray byte from a test's child process corrupts the push.
+exec 1>&2
+
+# Drain the ref list git feeds on stdin so nothing below inherits it.
+cat >/dev/null
+
+cd "$(git rev-parse --show-toplevel)"
+
+# Git exports its hook-time repo environment; it leaks into cargo test and can
+# point any git fixture at THIS repo. Drop it so the gate sees what CI sees.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+
+export PATH="$HOME/.cargo/bin:$PATH"
+
+FEATURES=(--workspace --features agent-voice/mcp)
+
+echo "pre-push: cargo build"
+cargo build "${FEATURES[@]}"
+echo "pre-push: cargo test"
+cargo test "${FEATURES[@]}"
+echo "pre-push: cargo clippy (advisory: lint debt is not yet zero, CI is continue-on-error too)"
+cargo clippy "${FEATURES[@]}" -- -D warnings || echo "pre-push: clippy reported warnings (advisory)"
+
+echo "pre-push: gate passed"

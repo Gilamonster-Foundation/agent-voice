@@ -1,5 +1,8 @@
 name: CI
 
+# HOOK PARITY: this workflow is mirrored by .githooks/pre-push.
+# When editing this file, update the push hook to match.
+
 on:
   push:
     branches: [main]
