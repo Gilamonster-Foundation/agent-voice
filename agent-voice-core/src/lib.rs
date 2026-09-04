@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 /// Audio buffer with samples and sample rate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -283,7 +284,9 @@ impl Default for SttConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TtsConfig {
-    /// Piper voice name (e.g., "en_US-amy-medium")
+    /// Piper voice name (e.g., "en_US-amy-medium"); resolved to
+    /// `<data dir>/agent-voice/models/piper/<voice>.onnx` unless `model_path`
+    /// is set. See the README's "Choosing a voice".
     pub voice: String,
     /// Path to Piper ONNX model file
     pub model_path: Option<String>,
@@ -303,7 +306,7 @@ pub struct TtsConfig {
 impl Default for TtsConfig {
     fn default() -> Self {
         Self {
-            voice: "en_US-lessac-low".to_string(),
+            voice: "en_US-lessac-high".to_string(),
             model_path: None,
             sample_rate: 22050,
             length_scale: 1.0,
@@ -362,6 +365,85 @@ impl Default for ConversationConfig {
             anthropic_api_key: None,
         }
     }
+}
+
+/// Configuration for the whole stack. Every field has a sensible default, so
+/// `VoiceSettings::default()` gives a working local setup (assuming models are
+/// provisioned — see the repo README).
+///
+/// The out-of-process entry points (MCP server, daemon, TUI, examples) read it
+/// from a TOML file via [`VoiceSettings::load`]; an in-process host can
+/// deserialize it from its own config instead.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceSettings {
+    pub audio: AudioConfig,
+    pub vad: VadConfig,
+    pub stt: SttConfig,
+    pub tts: TtsConfig,
+}
+
+/// Environment variable naming an explicit settings file for
+/// [`VoiceSettings::load`].
+pub const SETTINGS_ENV: &str = "AGENT_VOICE_CONFIG";
+
+impl VoiceSettings {
+    /// The default settings file: `<config dir>/agent-voice/config.toml`
+    /// (`~/.config` on Linux, `~/Library/Application Support` on macOS,
+    /// `%APPDATA%` on Windows).
+    pub fn default_path() -> Option<PathBuf> {
+        dirs::config_dir().map(|d| d.join("agent-voice").join("config.toml"))
+    }
+
+    /// Load settings from `$AGENT_VOICE_CONFIG` if set, else from
+    /// [`Self::default_path`] if that file exists, else the defaults.
+    ///
+    /// An explicitly named file that is missing is an error; a missing
+    /// default file is not.
+    pub fn load() -> Result<Self, SettingsError> {
+        if let Some(p) = std::env::var_os(SETTINGS_ENV) {
+            return Self::load_from(Path::new(&p));
+        }
+        match Self::default_path() {
+            Some(p) if p.exists() => Self::load_from(&p),
+            _ => {
+                tracing::debug!("no settings file; using VoiceSettings defaults");
+                Ok(Self::default())
+            }
+        }
+    }
+
+    /// Load settings from a specific TOML file. Missing tables and fields
+    /// take their defaults.
+    pub fn load_from(path: &Path) -> Result<Self, SettingsError> {
+        let text = std::fs::read_to_string(path).map_err(|source| SettingsError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let settings = toml::from_str(&text).map_err(|source| SettingsError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        tracing::info!("voice settings loaded from {}", path.display());
+        Ok(settings)
+    }
+}
+
+/// Settings file errors.
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    #[error("reading settings file {path:?}: {source}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("parsing settings file {path:?}: {source}")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
 }
 
 /// Trait for audio input/output services.
@@ -487,5 +569,42 @@ mod tests {
         let dict = turn.to_dict();
         assert_eq!(dict["role"], "user");
         assert_eq!(dict["content"], "Hello");
+    }
+
+    #[test]
+    fn default_voice_matches_fetch_script() {
+        // scripts/fetch-models.sh must provision the voice TtsConfig defaults
+        // to, or a fresh install speaks with a voice the code did not ask for.
+        let script = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../scripts/fetch-models.sh"
+        ))
+        .expect("read scripts/fetch-models.sh");
+        let (_, rest) = script
+            .split_once("PIPER_VOICE:-")
+            .expect("script declares a PIPER_VOICE default");
+        let (script_default, _) = rest.split_once('}').expect("closing brace");
+        assert_eq!(script_default, TtsConfig::default().voice);
+    }
+
+    #[test]
+    fn settings_load_from_partial_tts_table() {
+        let path =
+            std::env::temp_dir().join(format!("agent-voice-settings-{}.toml", std::process::id()));
+        std::fs::write(&path, "[tts]\nvoice = \"en_US-amy-medium\"\n").unwrap();
+        let s = VoiceSettings::load_from(&path).expect("load");
+        std::fs::remove_file(&path).ok();
+        assert_eq!(s.tts.voice, "en_US-amy-medium");
+        assert_eq!(s.tts.length_scale, TtsConfig::default().length_scale);
+        assert_eq!(s.stt.model_size, SttConfig::default().model_size);
+    }
+
+    #[test]
+    fn settings_load_from_missing_file_is_an_error() {
+        let path = std::env::temp_dir().join("agent-voice-settings-does-not-exist.toml");
+        assert!(matches!(
+            VoiceSettings::load_from(&path),
+            Err(SettingsError::Read { .. })
+        ));
     }
 }
