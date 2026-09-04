@@ -103,6 +103,10 @@ gives voice today and Path B's facade API is the contract to build against.
 
 - Model files in `<data dir>/agent-voice/models` — see the README's Models
   section (`scripts/fetch-models.sh` provisions defaults).
+- Settings (voice, Whisper size, audio device): Path A reads
+  `<config dir>/agent-voice/config.toml` (or `$AGENT_VOICE_CONFIG`) at
+  startup; Path B passes `VoiceSettings` in code. See the README's "Choosing
+  a voice".
 - Microphone/speaker permissions: on macOS the *host* process (gila or the
   terminal running it) needs mic permission; the embedded path inherits
   gila's grant, the MCP path prompts for the spawned binary's parent.
