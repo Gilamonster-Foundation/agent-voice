@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fetch the default runtime models for agent-voice into the platform data dir.
 #   Whisper STT: ggml-base.bin        (~142 MB)
-#   Piper TTS:   en_US-lessac-low     (~60 MB, .onnx + .onnx.json)
+#   Piper TTS:   en_US-lessac-high    (~114 MB, .onnx + .onnx.json)
 # Silero VAD and espeak-ng data are embedded in the binaries; nothing to fetch.
 set -euo pipefail
 
@@ -18,7 +18,7 @@ MODELS="$DATA_DIR/agent-voice/models"
 mkdir -p "$MODELS/piper"
 
 WHISPER_SIZE="${WHISPER_SIZE:-base}"
-PIPER_VOICE="${PIPER_VOICE:-en_US-lessac-low}"
+PIPER_VOICE="${PIPER_VOICE:-en_US-lessac-high}"
 # rhasspy/piper-voices layout: <lang>/<locale>/<name>/<quality>/<voice>.onnx
 IFS=- read -r LOCALE NAME QUALITY <<< "$PIPER_VOICE"
 LANG_CODE="${LOCALE%_*}"
@@ -43,4 +43,4 @@ echo
 echo "Models in $MODELS:"
 ls -lh "$MODELS" "$MODELS/piper"
 echo
-echo "Set TtsConfig.voice = \"${PIPER_VOICE}\" (or model_path) to use this voice."
+echo "To use this voice, set [tts] voice = \"${PIPER_VOICE}\" in the settings file (see README: Choosing a voice)."
