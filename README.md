@@ -29,6 +29,7 @@ from-source fallback there.
 ## Build
 
 ```sh
+git config core.hooksPath .githooks   # mandatory before pushing: pre-push mirrors CI
 cargo build --workspace
 cargo test --workspace
 ```
