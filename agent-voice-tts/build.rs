@@ -47,7 +47,8 @@ fn copy_piper_dlls() -> Result<(), String> {
     for entry in fs::read_dir(&cache).map_err(|e| format!("{}: {e}", cache.display()))? {
         let dir = entry.map_err(|e| e.to_string())?.path();
         let name = dir.file_name().and_then(OsStr::to_str).unwrap_or("");
-        if !(name.contains("windows") && name.contains("shared")) {
+        // The cache holds the downloaded .tar.bz2 next to its extracted dir.
+        if !dir.is_dir() || !(name.contains("windows") && name.contains("shared")) {
             continue;
         }
         let bin = dir.join("bin");
