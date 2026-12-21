@@ -40,6 +40,12 @@ jobs:
         if: runner.os == 'Windows'
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Target cleanup removes Piper's downloaded libraries but leaves
+          # the lib directory that piper-phonemize-sys treats as a cache hit.
+          # Keep registry downloads and start outside the old target caches.
+          prefix-key: voice-registry-v1
+          cache-targets: false
 
       - name: Build
         run: cargo build --workspace --features agent-voice/mcp
