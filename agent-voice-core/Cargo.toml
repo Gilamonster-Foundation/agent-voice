@@ -6,6 +6,7 @@ description = "Core types and traits for agent-voice"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+hound.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

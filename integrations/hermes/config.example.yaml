@@ -1,0 +1,10 @@
+# Merge these settings into an existing Hermes profile.
+plugins:
+  enabled:
+    - agent-voice
+stt:
+  enabled: true
+  provider: agent-voice
+tts:
+  provider: agent-voice
+  output_format: wav

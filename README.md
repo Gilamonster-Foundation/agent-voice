@@ -5,6 +5,17 @@ detection, speech-to-text, and text-to-speech — no cloud audio services.
 Built to be embedded in an agent host (gilamonster-agent / newt-agent) either
 as an in-process library or as a stdio MCP server.
 
+## Start with your host
+
+| Host | Integration |
+| --- | --- |
+| Newt Agent | Use the companion `newt-voice` crate in Newt. F8 drafts, F9 opts into hands-free operation and F10 toggles reply playback. [Design and setup](docs/FRONTENDS.md) |
+| Hermes Agent | [Register local speech and transcription providers](integrations/hermes/README.md) |
+| Rig | [Attach a Rust agent and its native message history](agent-voice-rig/README.md) |
+| Codex | [Use reviewed voice tools over MCP](integrations/codex/README.md) |
+| Gila | [Embed the Rust stack or connect through MCP](docs/GILA_PLUGIN.md) |
+| Your own GUI or TUI | [Drive the same model and controller](docs/FRONTENDS.md) |
+
 Supported platforms: **Linux, macOS, Windows x86_64** (audio via cpal; ONNX
 Runtime via the `ort` crate's prebuilt binaries; whisper.cpp built from source
 by `whisper-rs`). Windows-on-ARM is currently not supported: the
@@ -28,7 +39,9 @@ the executable.
 | `agent-voice-conversation` | Optional LLM turn-taking (Ollama / Claude). |
 | `agent-voice-mcp` | MCP server exposing `listen`, `speak`, `transcribe`, `converse`, `list_audio_devices` over stdio. Also a binary. |
 | `agent-voice-daemon` | Long-running wrapper around the MCP server with signal handling. |
-| `agent-voice-tui` | Interactive terminal UI for exercising the stack. |
+| `agent-voice-tui` | NewtUI 0.2 terminal frontend with a declarative layout and editable drafts. |
+| `agent-voice-rig` | Direct Rig 0.47 adapter for approved turns. |
+| [`agent-voice-file`](agent-voice-file/README.md) | File bridge for local speech without microphone or speaker access. |
 
 ## Build
 
@@ -97,6 +110,11 @@ machine: a voice is a local ONNX file, never a network service.
 
 ## Smoke tests
 
+To use a previously installed Lessac Low model, set
+`AGENT_VOICE_CONFIG="$PWD/examples/lessac-low.toml"` in the voice workspace.
+The [file bridge](agent-voice-file/README.md) can run the whole audio
+round trip without access to audio devices.
+
 ```sh
 # TTS: synthesize to a WAV
 cargo run -p agent-voice-tts --example say_to_wav -- "Hello there" /tmp/hello.wav
@@ -104,7 +122,7 @@ cargo run -p agent-voice-tts --example say_to_wav -- "Hello there" /tmp/hello.wa
 # STT: transcribe it back
 cargo run -p agent-voice-stt --example transcribe_wav -- /tmp/hello.wav
 
-# Interactive TUI (l = listen, s = speak, c = converse, d = devices, q = quit)
+# Interactive TUI (l = dictate, s = speak, c = converse, d = devices, x = clear, q = quit)
 cargo run -p agent-voice-tui
 
 # MCP server over stdio

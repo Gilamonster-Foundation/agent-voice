@@ -1,0 +1,8 @@
+# Merge this entry into a Codex profile after installing agent-voice-mcp.
+# Keep device access behind a host prompt and leave conversation to Codex.
+[mcp_servers.agent_voice]
+command = "agent-voice-mcp"
+enabled_tools = ["listen", "transcribe", "speak", "list_audio_devices"]
+default_tools_approval_mode = "prompt"
+startup_timeout_sec = 30
+tool_timeout_sec = 150

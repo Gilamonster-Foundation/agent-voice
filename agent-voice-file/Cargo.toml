@@ -1,0 +1,20 @@
+[package]
+name = "agent-voice-file"
+version = "0.1.0"
+edition = "2021"
+description = "Device-free Whisper and Piper file bridge for voice providers"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Gilamonster-Foundation/agent-voice"
+keywords = ["whisper", "piper", "speech", "wav"]
+categories = ["multimedia::audio", "command-line-utilities"]
+
+[lints]
+workspace = true
+
+[dependencies]
+agent-voice-core = { path = "../agent-voice-core" }
+agent-voice-stt = { path = "../agent-voice-stt" }
+agent-voice-tts = { path = "../agent-voice-tts" }
+anyhow.workspace = true
+tempfile = "3"
+tokio.workspace = true

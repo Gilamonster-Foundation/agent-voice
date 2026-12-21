@@ -15,6 +15,10 @@
 //! Everything runs locally: cpal capture/playback, Silero VAD (bundled model),
 //! whisper.cpp STT, and Piper TTS via ONNX Runtime.
 
+pub mod controller;
+pub mod realtime;
+pub use agent_voice_core::wav;
+
 pub use agent_voice_audio::AudioIOService;
 pub use agent_voice_core::{
     AudioBuffer, AudioConfig, AudioDevice, AudioError, AudioIO, DeviceListResult, ListenResult,
@@ -30,8 +34,9 @@ pub use agent_voice_mcp as mcp;
 
 /// The assembled voice stack: capture/playback + VAD + STT + TTS.
 ///
-/// Construction is cheap-ish but loads models (Whisper, Piper, Silero), so
-/// build one and keep it for the life of the host process.
+/// Keep the stack for the life of a conversation. Piper loads its model on
+/// first synthesis. For a UI, [`realtime::RealtimeConversation::local`] also
+/// defers stack construction and runs it off the event loop.
 pub struct VoiceStack {
     audio: AudioIOService,
     vad: VadService,
@@ -41,6 +46,9 @@ pub struct VoiceStack {
 
 impl VoiceStack {
     /// Build the full stack from settings.
+    ///
+    /// # Errors
+    /// Returns the first service initialization failure.
     pub fn new(settings: VoiceSettings) -> anyhow::Result<Self> {
         Ok(Self {
             audio: AudioIOService::new(settings.audio)?,
@@ -51,6 +59,9 @@ impl VoiceStack {
     }
 
     /// Build with defaults.
+    ///
+    /// # Errors
+    /// Propagates initialization failures from [`Self::new`].
     pub fn with_defaults() -> anyhow::Result<Self> {
         Self::new(VoiceSettings::default())
     }
@@ -88,21 +99,24 @@ impl VoiceStack {
     }
 
     /// Synthesize text to an audio buffer without playing it.
+    ///
+    /// # Errors
+    /// Returns an error on model loading, synthesis or worker failure.
     pub async fn synthesize(&self, text: &str) -> Result<AudioBuffer, TtsError> {
         self.tts.synthesize(text).await
     }
 
     /// Direct access to the underlying services for hosts that need more.
-    pub fn audio(&self) -> &AudioIOService {
+    pub const fn audio(&self) -> &AudioIOService {
         &self.audio
     }
-    pub fn vad(&self) -> &VadService {
+    pub const fn vad(&self) -> &VadService {
         &self.vad
     }
-    pub fn stt(&self) -> &TranscribeService {
+    pub const fn stt(&self) -> &TranscribeService {
         &self.stt
     }
-    pub fn tts(&self) -> &TtsService {
+    pub const fn tts(&self) -> &TtsService {
         &self.tts
     }
 }
@@ -136,7 +150,10 @@ mod tests {
         let s: VoiceSettings =
             toml::from_str("[tts]\nvoice = \"en_US-amy-medium\"\n").expect("partial tts table");
         assert_eq!(s.tts.voice, "en_US-amy-medium");
-        assert_eq!(s.tts.length_scale, TtsConfig::default().length_scale);
+        assert_eq!(
+            s.tts.length_scale.to_bits(),
+            TtsConfig::default().length_scale.to_bits()
+        );
         let s: VoiceSettings =
             toml::from_str("[audio]\nsilence_timeout_seconds = 1.5\n").expect("partial audio");
         assert_eq!(s.audio.sample_rate, AudioConfig::default().sample_rate);

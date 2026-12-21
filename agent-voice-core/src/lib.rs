@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+pub mod wav;
+pub mod worker;
+
 /// Audio buffer with samples and sample rate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioBuffer {
@@ -27,7 +30,10 @@ impl AudioBuffer {
 
     /// Create an audio buffer from samples and sample rate.
     pub fn from_samples(samples: Vec<f32>, sample_rate: u32) -> Self {
-        Self { samples, sample_rate }
+        Self {
+            samples,
+            sample_rate,
+        }
     }
 
     /// Duration in seconds.
@@ -213,6 +219,10 @@ impl ConversationTurn {
 pub struct AudioConfig {
     /// Device index to use (None = default)
     pub device_index: Option<usize>,
+    /// Override only capture. A shared device_index remains the fallback.
+    pub input_device_index: Option<usize>,
+    /// Override only playback. The two device lists use independent indices.
+    pub output_device_index: Option<usize>,
     /// Sample rate in Hz
     pub sample_rate: u32,
     /// Number of channels (1 = mono, 2 = stereo)
@@ -232,6 +242,8 @@ impl Default for AudioConfig {
     fn default() -> Self {
         Self {
             device_index: None,
+            input_device_index: None,
+            output_device_index: None,
             sample_rate: 16000,
             channels: 1,
             chunk_duration: 0.032, // 32ms chunks for VAD
@@ -359,7 +371,9 @@ impl Default for ConversationConfig {
         Self {
             provider: LlmProvider::Ollama,
             model: None,
-            system_prompt: "You are a helpful voice assistant. Keep responses concise and conversational.".to_string(),
+            system_prompt:
+                "You are a helpful voice assistant. Keep responses concise and conversational."
+                    .to_string(),
             max_history_turns: 20,
             ollama_host: None,
             anthropic_api_key: None,
@@ -463,7 +477,8 @@ pub trait AudioIO: Send + Sync {
     async fn play(&self, audio: AudioBuffer) -> Result<(), AudioError>;
 
     /// Play a tone (for notifications).
-    async fn play_tone(&self, frequency: f32, duration: f32, volume: f32) -> Result<(), AudioError>;
+    async fn play_tone(&self, frequency: f32, duration: f32, volume: f32)
+        -> Result<(), AudioError>;
 }
 
 /// Trait for voice activity detection.
