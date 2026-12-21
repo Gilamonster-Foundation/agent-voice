@@ -8,7 +8,8 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 agent-voice-core = { path = "../agent-voice-core" }
 ort = { workspace = true }
-piper-phonemize = { workspace = true }
+# piper-phonemize is declared per target below (static vs DLL); see the
+# workspace Cargo.toml for why Windows differs.
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
@@ -17,5 +18,12 @@ anyhow = { workspace = true }
 thiserror = { workspace = true }
 dirs = { workspace = true }
 async-trait = { workspace = true }
+
+[target.'cfg(not(windows))'.dependencies]
+piper-phonemize = { workspace = true, features = ["static"] }
+
+[target.'cfg(windows)'.dependencies]
+piper-phonemize = { workspace = true, features = ["shared"] }
+
 [dev-dependencies]
 hound = { workspace = true }

@@ -9,7 +9,11 @@ Supported platforms: **Linux, macOS, Windows x86_64** (audio via cpal; ONNX
 Runtime via the `ort` crate's prebuilt binaries; whisper.cpp built from source
 by `whisper-rs`). Windows-on-ARM is currently not supported: the
 `piper-phonemize-sys` crate ships no arm64 Windows prebuilt and has no
-from-source fallback there.
+from-source fallback there. On Windows x86_64 piper-phonemize links as a DLL
+(`piper_phonemize_core.dll`, copied next to the built binaries by the
+`agent-voice-tts` build script) because its prebuilt static libraries use the
+static CRT while ONNX Runtime's use the dynamic one; ship that DLL alongside
+the executable.
 
 ## Crate map
 
