@@ -80,9 +80,10 @@ override the shared `device_index`. Unset indices use the system defaults.
 
 ## Connect a host
 
-* **Newt Agent** — Check out the companion Newt branch with `newt-voice`
-  beside this repository. While the crates are unpublished, this repository
-  must be named `agent-voice`. From the Newt root, run the following on Unix.
+* **Newt Agent** — Check out [Newt](https://github.com/Gilamonster-Foundation/newt-agent)
+  beside this repository. Its [`newt-voice` launcher](https://github.com/Gilamonster-Foundation/newt-agent/tree/main/newt-voice)
+  loads this workspace from the sibling directory named `agent-voice`.
+  From the Newt root, run the following on Unix.
 
   ```sh
   export CARGO_TARGET_DIR="$PWD/target"
