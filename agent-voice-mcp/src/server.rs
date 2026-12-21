@@ -3,19 +3,19 @@
 use agent_voice_audio::AudioIOService;
 use agent_voice_conversation::ConversationService;
 use agent_voice_core::{
-    AudioBuffer, AudioIO, Conversation, ConversationConfig, Stt, Tts, VoiceSettings,
+    AudioBuffer, AudioIO, Conversation, ConversationConfig, ListenResult, Stt, Tts, VoiceSettings,
 };
+use rmcp::schemars::JsonSchema;
+use rmcp::transport::stdio;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, tool::Parameters},
     model::{CallToolResult, Content, Implementation, InitializeResult, ServerCapabilities},
-    ServerHandler, ServiceExt, tool, tool_handler, tool_router,
+    tool, tool_handler, tool_router, ServerHandler, ServiceExt,
 };
-use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use std::future::Future;
+use std::sync::Arc;
 use tokio::sync::RwLock;
-use rmcp::transport::stdio;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ListenRequest {
@@ -62,6 +62,24 @@ pub struct VoiceMcpServer {
     tool_router: Arc<ToolRouter<Self>>,
 }
 
+impl Default for VoiceMcpServer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn transcript(result: ListenResult) -> CallToolResult {
+    if result.success {
+        CallToolResult::success(vec![Content::text(result.transcript)])
+    } else {
+        CallToolResult::error(vec![Content::text(
+            result
+                .message
+                .unwrap_or_else(|| "Transcription failed".into()),
+        )])
+    }
+}
+
 impl VoiceMcpServer {
     /// Create a new voice MCP server.
     pub fn new() -> Self {
@@ -84,45 +102,75 @@ impl VoiceMcpServer {
         let audio_guard = self.audio_service.read().await;
         let audio = match audio_guard.as_ref() {
             Some(a) => a,
-            None => return Ok(CallToolResult::error(vec![Content::text("Audio service not initialized")])),
+            None => {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    "Audio service not initialized",
+                )]))
+            }
         };
 
         let devices = audio.list_devices().await;
         let mut result = String::new();
         result.push_str("Input Devices:\n");
         for d in devices.devices.iter().filter(|d| d.max_input_channels > 0) {
-            result.push_str(&format!("  - {} (index: {}, channels: {})\n", d.name, d.index, d.max_input_channels));
+            result.push_str(&format!(
+                "  - {} (index: {}, channels: {})\n",
+                d.name, d.index, d.max_input_channels
+            ));
         }
         result.push_str("\nOutput Devices:\n");
         for d in devices.devices.iter().filter(|d| d.max_output_channels > 0) {
-            result.push_str(&format!("  - {} (index: {}, channels: {})\n", d.name, d.index, d.max_output_channels));
+            result.push_str(&format!(
+                "  - {} (index: {}, channels: {})\n",
+                d.name, d.index, d.max_output_channels
+            ));
         }
         Ok(CallToolResult::success(vec![Content::text(result)]))
     }
 
     /// Listen for speech and return transcribed text.
     #[tool(description = "Listen for speech and return transcribed text")]
-    async fn listen(&self, params: Parameters<ListenRequest>) -> Result<CallToolResult, rmcp::ErrorData> {
+    async fn listen(
+        &self,
+        params: Parameters<ListenRequest>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
         let params = params.0;
         let audio_guard = self.audio_service.read().await;
         let audio = match audio_guard.as_ref() {
             Some(a) => a,
-            None => return Ok(CallToolResult::error(vec![Content::text("Audio service not initialized")])),
+            None => {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    "Audio service not initialized",
+                )]))
+            }
         };
         let vad_guard = self.vad_service.read().await;
         let vad = match vad_guard.as_ref() {
             Some(v) => v,
-            None => return Ok(CallToolResult::error(vec![Content::text("VAD service not initialized")])),
+            None => {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    "VAD service not initialized",
+                )]))
+            }
         };
         let stt_guard = self.stt_service.read().await;
         let stt = match stt_guard.as_ref() {
             Some(s) => s,
-            None => return Ok(CallToolResult::error(vec![Content::text("STT service not initialized")])),
+            None => {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    "STT service not initialized",
+                )]))
+            }
         };
 
         // Record audio (bounded: the audio layer enforces no-speech and
         // max-utterance deadlines, so this call cannot hang the server)
         let record_result = if let Some(duration) = params.max_duration {
+            if !(0.0 < duration && duration <= 120.0) {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    "Capture duration must be positive and at most 120 seconds",
+                )]));
+            }
             audio.record(duration).await
         } else {
             audio.record_until_silence(vad).await
@@ -136,61 +184,101 @@ impl VoiceMcpServer {
             }
         };
 
-        // Transcribe - transcribe takes AudioBuffer by value and returns ListenResult
-        let listen_result = stt.transcribe(audio_buffer).await;
-        Ok(CallToolResult::success(vec![Content::text(listen_result.transcript)]))
+        Ok(transcript(stt.transcribe(audio_buffer).await))
     }
 
     /// Speak text using TTS.
     #[tool(description = "Speak text using text-to-speech")]
-    async fn speak(&self, params: Parameters<SpeakRequest>) -> Result<CallToolResult, rmcp::ErrorData> {
+    async fn speak(
+        &self,
+        params: Parameters<SpeakRequest>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
         let params = params.0;
+        if params.text.trim().is_empty() || params.text.len() > 8192 {
+            return Ok(CallToolResult::error(vec![Content::text(
+                "Expected 1–8192 bytes of speech",
+            )]));
+        }
         let audio_guard = self.audio_service.read().await;
         let audio = match audio_guard.as_ref() {
             Some(a) => a,
-            None => return Ok(CallToolResult::error(vec![Content::text("Audio service not initialized")])),
+            None => {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    "Audio service not initialized",
+                )]))
+            }
         };
         let tts_guard = self.tts_service.read().await;
         let tts = match tts_guard.as_ref() {
             Some(t) => t,
-            None => return Ok(CallToolResult::error(vec![Content::text("TTS service not initialized")])),
+            None => {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    "TTS service not initialized",
+                )]))
+            }
         };
 
         let audio_buffer = match tts.synthesize(&params.text).await {
             Ok(buf) => buf,
-            Err(e) => return Ok(CallToolResult::error(vec![Content::text(format!("TTS synthesis failed: {}", e))])),
+            Err(e) => {
+                return Ok(CallToolResult::error(vec![Content::text(format!(
+                    "TTS synthesis failed: {}",
+                    e
+                ))]))
+            }
         };
         if let Err(e) = audio.play(audio_buffer).await {
-            return Ok(CallToolResult::error(vec![Content::text(format!("Playback failed: {}", e))]));
+            return Ok(CallToolResult::error(vec![Content::text(format!(
+                "Playback failed: {}",
+                e
+            ))]));
         }
-        Ok(CallToolResult::success(vec![Content::text("Speech played successfully")]))
+        Ok(CallToolResult::success(vec![Content::text(
+            "Speech played successfully",
+        )]))
     }
 
     /// Transcribe audio samples.
     #[tool(description = "Transcribe raw audio samples to text")]
-    async fn transcribe(&self, params: Parameters<TranscribeRequest>) -> Result<CallToolResult, rmcp::ErrorData> {
+    async fn transcribe(
+        &self,
+        params: Parameters<TranscribeRequest>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
         let params = params.0;
         let stt_guard = self.stt_service.read().await;
         let stt = match stt_guard.as_ref() {
             Some(s) => s,
-            None => return Ok(CallToolResult::error(vec![Content::text("STT service not initialized")])),
+            None => {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    "STT service not initialized",
+                )]))
+            }
         };
 
-        // Create AudioBuffer from samples
-        let mut audio_buffer = AudioBuffer::new(params.sample_rate);
-        audio_buffer.samples = params.audio;
-        let listen_result = stt.transcribe(audio_buffer).await;
-        Ok(CallToolResult::success(vec![Content::text(listen_result.transcript)]))
+        let audio = AudioBuffer::from_samples(params.audio, params.sample_rate);
+        if let Err(error) = audio.validate_utterance() {
+            return Ok(CallToolResult::error(vec![Content::text(
+                error.to_string(),
+            )]));
+        }
+        Ok(transcript(stt.transcribe(audio).await))
     }
 
     /// Send a message to the LLM and get a response.
     #[tool(description = "Send a message to the LLM and get a response")]
-    async fn converse(&self, params: Parameters<ConverseRequest>) -> Result<CallToolResult, rmcp::ErrorData> {
+    async fn converse(
+        &self,
+        params: Parameters<ConverseRequest>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
         let params = params.0;
         let mut conversation_guard = self.conversation_service.write().await;
         let conversation = match conversation_guard.as_mut() {
             Some(c) => c,
-            None => return Ok(CallToolResult::error(vec![Content::text("Conversation service not initialized")])),
+            None => {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    "Conversation service not initialized",
+                )]))
+            }
         };
         let response = conversation.send(&params.message).await;
         Ok(CallToolResult::success(vec![Content::text(response)]))
@@ -210,7 +298,9 @@ impl ServerHandler for VoiceMcpServer {
                 name: "agent-voice".to_string(),
                 version: "0.1.0".to_string(),
             },
-            instructions: Some("Voice tools: listen, speak, transcribe, converse, list_audio_devices".to_string()),
+            instructions: Some(
+                "Voice tools: listen, speak, transcribe, converse, list_audio_devices".to_string(),
+            ),
         }
     }
 }
@@ -223,22 +313,22 @@ pub async fn run_stdio() -> Result<(), Box<dyn std::error::Error>> {
     let vad = agent_voice_vad::VadService::new(settings.vad)?;
     let stt = agent_voice_stt::TranscribeService::new(settings.stt)?;
     let tts = agent_voice_tts::TtsService::new(settings.tts)?;
-    
+
     let conversation = ConversationService::new(ConversationConfig::default());
-    
+
     // Create server
     let server = VoiceMcpServer::new();
-    
+
     // Store initialized services
     *server.audio_service.write().await = Some(audio);
     *server.vad_service.write().await = Some(vad);
     *server.stt_service.write().await = Some(stt);
     *server.tts_service.write().await = Some(tts);
     *server.conversation_service.write().await = Some(conversation);
-    
+
     // Run over stdio
     let service = server.serve(stdio()).await?;
     service.waiting().await?;
-    
+
     Ok(())
 }

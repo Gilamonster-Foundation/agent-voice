@@ -1,5 +1,8 @@
 # agent-voice as a gilamonster-agent plugin
 
+For a host-owned conversation loop, see [reviewed drafts and frontend
+adapters](FRONTENDS.md). Newt uses this pattern in its optional launcher.
+
 How gila grows a voice interface. Two paths, both supported by this repo
 today; they share the same stack and can coexist. Both couple only to
 **stable seams** — newt's MCP client config and a plain Rust library API — so
@@ -64,7 +67,7 @@ Inside gila, one `VoiceStack` lives for the life of the process:
 use agent_voice::{VoiceStack, VoiceSettings};
 
 // At startup (settings deserialize from any TOML table, all fields optional):
-let voice = VoiceStack::new(settings)?;   // loads Whisper/Piper/Silero once
+let voice = VoiceStack::new(settings)?;   // Piper loads on first synthesis
 
 // Anywhere a surface wants voice:
 let heard: ListenResult = voice.listen().await;      // mic -> VAD endpoint -> transcript

@@ -1,0 +1,5 @@
+name: agent-voice
+version: "0.1.0"
+description: Local Whisper transcription and Piper speech with the Rust agent-voice stack.
+kind: standalone
+author: Gilamonster Foundation

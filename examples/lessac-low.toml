@@ -1,0 +1,4 @@
+# Select the smaller local Piper model after installing it with
+# PIPER_VOICE=en_US-lessac-low scripts/fetch-models.sh
+[tts]
+voice = "en_US-lessac-low"

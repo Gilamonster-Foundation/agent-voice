@@ -1,10 +1,10 @@
 //! TranscribeService implementation using whisper-rs.
 //! Uses a channel-based architecture to avoid Send/Sync issues with WhisperContext.
 
+use agent_voice_core::worker::Worker;
 use agent_voice_core::{AudioBuffer, ListenResult, Stt, SttConfig};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::sync::mpsc;
 use tracing::{info, warn};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
@@ -20,51 +20,52 @@ enum SttCommand {
 
 /// Handle to the STT worker thread.
 struct SttWorkerHandle {
-    sender: mpsc::Sender<SttCommand>,
+    sender: Worker<SttCommand>,
 }
 
 impl SttWorkerHandle {
     /// Create a new STT worker and return a handle.
     fn new(model_path: PathBuf) -> Result<Self, anyhow::Error> {
-        let (tx, mut rx) = mpsc::channel::<SttCommand>(10);
-
-        std::thread::Builder::new()
-            .name("agent-voice-stt".to_string())
-            .spawn(move || {
-                // Route whisper.cpp/GGML's raw stderr logging through tracing
-                // (stderr noise corrupts TUI/MCP-stdio hosts).
-                whisper_rs::install_logging_hooks();
-                info!("Loading Whisper model from {:?}", model_path);
-                let context = match WhisperContext::new_with_params(
-                    &model_path,
-                    WhisperContextParameters::default(),
-                ) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        // Answer every request with the load error rather than
-                        // leaving callers waiting on a dead worker.
-                        while let Some(SttCommand::Transcribe { response, .. }) =
-                            rx.blocking_recv()
-                        {
-                            let _ = response
-                                .send(Err(anyhow::anyhow!("Whisper model failed to load: {e}")));
-                        }
-                        return;
+        let sender = Worker::spawn("agent-voice-stt", 10, move |mut rx| {
+            // Route whisper.cpp/GGML's raw stderr logging through tracing
+            // (stderr noise corrupts TUI/MCP-stdio hosts).
+            whisper_rs::install_logging_hooks();
+            info!("Loading Whisper model from {:?}", model_path);
+            let context = match WhisperContext::new_with_params(
+                &model_path,
+                WhisperContextParameters::default(),
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    // Answer every request with the load error rather than
+                    // leaving callers waiting on a dead worker.
+                    while let Some(SttCommand::Transcribe { response, .. }) = rx.blocking_recv() {
+                        let _ = response
+                            .send(Err(anyhow::anyhow!("Whisper model failed to load: {e}")));
                     }
-                };
-                info!("Whisper model loaded");
+                    return;
+                }
+            };
+            info!("Whisper model loaded");
 
-                while let Some(cmd) = rx.blocking_recv() {
-                    match cmd {
-                        SttCommand::Transcribe { audio, language, response } => {
-                            let result = Self::run_transcription(&context, &audio, &language);
-                            let _ = response.send(result);
+            while let Some(cmd) = rx.blocking_recv() {
+                match cmd {
+                    SttCommand::Transcribe {
+                        audio,
+                        language,
+                        response,
+                    } => {
+                        if response.is_closed() {
+                            continue;
                         }
+                        let result = Self::run_transcription(&context, &audio, &language);
+                        let _ = response.send(result);
                     }
                 }
-            })?;
+            }
+        })?;
 
-        Ok(Self { sender: tx })
+        Ok(Self { sender })
     }
 
     /// Run transcription using the Whisper context.
@@ -120,10 +121,15 @@ impl SttWorkerHandle {
     async fn transcribe(&self, audio: Vec<f32>, language: String) -> Result<String, anyhow::Error> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.sender
-            .send(SttCommand::Transcribe { audio, language, response: tx })
+            .send(SttCommand::Transcribe {
+                audio,
+                language,
+                response: tx,
+            })
             .await
             .map_err(|_| anyhow::anyhow!("STT worker disconnected"))?;
-        rx.await.map_err(|_| anyhow::anyhow!("STT worker response failed"))?
+        rx.await
+            .map_err(|_| anyhow::anyhow!("STT worker response failed"))?
     }
 }
 
@@ -146,7 +152,7 @@ impl TranscribeService {
         Self::new(SttConfig::default())
     }
 
-    /// Resolve model path - downloads if needed.
+    /// Resolve an already installed model. Never download in a host process.
     fn resolve_model_path(model_size: &str) -> Result<PathBuf, anyhow::Error> {
         let data_dir = dirs::data_dir()
             .unwrap_or_else(|| std::path::PathBuf::from("."))
@@ -174,6 +180,9 @@ impl Stt for TranscribeService {
         if audio.samples.is_empty() {
             return ListenResult::ok(String::new(), 0.0);
         }
+        if !(8000..=192_000).contains(&audio.sample_rate) {
+            return ListenResult::err("Unsupported sample rate".into(), 0.0);
+        }
 
         let duration = audio.duration_seconds();
 
@@ -184,7 +193,11 @@ impl Stt for TranscribeService {
             audio.samples.clone()
         };
 
-        match self.worker.transcribe(samples, self.config.language.clone()).await {
+        match self
+            .worker
+            .transcribe(samples, self.config.language.clone())
+            .await
+        {
             Ok(text) => ListenResult::ok(text, duration),
             Err(e) => ListenResult::err(format!("Transcription failed: {}", e), duration),
         }

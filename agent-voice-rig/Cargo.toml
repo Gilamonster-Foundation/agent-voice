@@ -1,0 +1,23 @@
+[package]
+name = "agent-voice-rig"
+version = "0.1.0"
+edition = "2024"
+description = "Direct Rig agent adapter for the agent-voice controller"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Gilamonster-Foundation/agent-voice"
+keywords = ["rig", "voice", "agents", "speech"]
+categories = ["multimedia::audio", "api-bindings"]
+
+[lints]
+workspace = true
+
+[dependencies]
+agent-voice = { path = "../agent-voice" }
+anyhow.workspace = true
+async-trait.workspace = true
+rig-agent = { version = "0.47.0", default-features = false }
+rig-core = { version = "0.47.0", default-features = false }
+tokio.workspace = true
+
+[dev-dependencies]
+rig-agent = { version = "0.47.0", default-features = false, features = ["test-utils"] }

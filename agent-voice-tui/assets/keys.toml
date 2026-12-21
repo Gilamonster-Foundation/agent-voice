@@ -1,0 +1,7 @@
+# Normal-mode character bindings. The view builds its legend from this map.
+listen = "l"
+speak = "s"
+converse = "c"
+devices = "d"
+clear = "x"
+quit = "q"

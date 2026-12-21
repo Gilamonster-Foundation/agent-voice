@@ -11,6 +11,7 @@
 //! `&mut self` and blocks), reached over a channel, so the service is cheap to
 //! share and safe to construct outside a tokio runtime.
 
+use agent_voice_core::worker::Worker;
 use agent_voice_core::{AudioBuffer, SayResult, Tts, TtsConfig, TtsError};
 use async_trait::async_trait;
 use ort::session::builder::GraphOptimizationLevel;
@@ -20,8 +21,7 @@ use piper_phonemize::phonemize;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tokio::sync::mpsc;
-use tracing::{info, warn};
+use tracing::warn;
 
 /// Piper's conventional marker IDs, used only when the voice's
 /// phoneme_id_map lacks the '^'/'_'/'$' entries.
@@ -194,55 +194,47 @@ enum TtsRequest {
 
 /// Handle to the TTS worker thread.
 struct TtsWorkerHandle {
-    sender: mpsc::Sender<TtsRequest>,
+    sender: Worker<TtsRequest>,
 }
 
 impl TtsWorkerHandle {
     fn new(config: TtsConfig) -> Result<Self, TtsError> {
-        let (tx, mut rx) = mpsc::channel::<TtsRequest>(100);
-
-        std::thread::Builder::new()
-            .name("agent-voice-tts".to_string())
-            .spawn(move || {
-                let mut voice = match resolve_model_path(&config) {
-                    Some(path) => match Voice::load(&path, &config) {
-                        Ok(v) => {
-                            info!("Piper TTS voice loaded from {path:?}");
-                            Some(v)
-                        }
-                        Err(e) => {
-                            warn!("Failed to load Piper TTS voice: {e}");
-                            None
-                        }
-                    },
-                    None => {
-                        warn!("No Piper TTS model found (set TtsConfig.model_path)");
-                        None
+        let sender = Worker::spawn("agent-voice-tts", 4, move |mut rx| {
+                // A transcription-only session never loads the Piper ONNX graph.
+                let mut loaded = None;
+                while let Some(TtsRequest::Synthesize { text, respond }) = rx.blocking_recv() {
+                    if respond.is_closed() {
+                        continue;
                     }
-                };
-
-                // Phonemization needs no setup: piper-phonemize embeds the
-                // espeak-ng data and auto-initializes on first use.
-                while let Some(cmd) = rx.blocking_recv() {
-                    match cmd {
-                        TtsRequest::Synthesize { text, respond } => {
-                            let result = synthesize_impl(&mut voice, &text);
-                            let _ = respond.send(result);
+                    let voice = match &mut loaded {
+                        Some(voice) => voice,
+                        None => {
+                            let parsed = resolve_model_path(&config)
+                                .ok_or_else(|| TtsError::ModelLoadFailed(
+                                    "No Piper model found. Set [tts] model_path or fetch the voice.".into(),
+                                ))
+                                .and_then(|path| Voice::load(&path, &config));
+                            match parsed {
+                                Ok(voice) => loaded.insert(voice),
+                                Err(err) => {
+                                    let _ = respond.send(Err(err));
+                                    continue;
+                                }
+                            }
                         }
+                    };
+                    if !respond.is_closed() {
+                        let _ = respond.send(synthesize_impl(voice, &text));
                     }
                 }
             })
             .map_err(|e| TtsError::SynthesisFailed(format!("spawning TTS worker: {e}")))?;
 
-        Ok(Self { sender: tx })
+        Ok(Self { sender })
     }
 }
 
-fn synthesize_impl(voice: &mut Option<Voice>, text: &str) -> Result<AudioBuffer, TtsError> {
-    let voice = voice
-        .as_mut()
-        .ok_or_else(|| TtsError::ModelLoadFailed("TTS voice not loaded".to_string()))?;
-
+fn synthesize_impl(voice: &mut Voice, text: &str) -> Result<AudioBuffer, TtsError> {
     let phonemized = phonemize(text, &voice.espeak_voice)
         .ok_or_else(|| TtsError::SynthesisFailed("phonemization failed".to_string()))?;
 
@@ -258,7 +250,7 @@ fn synthesize_impl(voice: &mut Option<Voice>, text: &str) -> Result<AudioBuffer,
             continue; // only BOS/PAD/EOS — nothing to say
         }
         samples.extend(voice.infer(&ids)?);
-        samples.extend(std::iter::repeat(0.0f32).take(silence_samples));
+        samples.extend(std::iter::repeat_n(0.0f32, silence_samples));
     }
 
     if samples.is_empty() {

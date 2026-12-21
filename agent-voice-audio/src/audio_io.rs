@@ -15,6 +15,8 @@ use tracing::{error, warn};
 /// stream delivers nothing (device died, unplugged, muted driver).
 const RECV_TICK: Duration = Duration::from_millis(250);
 
+type InputStream = (cpal::Stream, mpsc::Receiver<Vec<f32>>, u32, usize);
+
 /// CPAL-based audio I/O service.
 pub struct AudioIOService {
     config: AudioConfig,
@@ -27,7 +29,9 @@ impl AudioIOService {
     pub fn new(config: AudioConfig) -> Result<Self, AudioError> {
         let host = cpal::default_host();
 
-        let input_device = if let Some(idx) = config.device_index {
+        let input_index = config.input_device_index.or(config.device_index);
+        let output_index = config.output_device_index.or(config.device_index);
+        let input_device = if let Some(idx) = input_index {
             host.input_devices()
                 .map_err(|e| AudioError::DeviceError(e.to_string()))?
                 .nth(idx)
@@ -35,7 +39,7 @@ impl AudioIOService {
             host.default_input_device()
         };
 
-        let output_device = if let Some(idx) = config.device_index {
+        let output_device = if let Some(idx) = output_index {
             host.output_devices()
                 .map_err(|e| AudioError::DeviceError(e.to_string()))?
                 .nth(idx)
@@ -43,12 +47,12 @@ impl AudioIOService {
             host.default_output_device()
         };
 
-        if input_device.is_none() && config.device_index.is_some() {
+        if input_device.is_none() && input_index.is_some() {
             return Err(AudioError::DeviceError(
                 "Specified input device not found".to_string(),
             ));
         }
-        if output_device.is_none() && config.device_index.is_some() {
+        if output_device.is_none() && output_index.is_some() {
             return Err(AudioError::DeviceError(
                 "Specified output device not found".to_string(),
             ));
@@ -115,8 +119,8 @@ impl AudioIOService {
         let best = ranges
             .into_iter()
             .map(|range| {
-                let clamped = preferred_rate
-                    .clamp(range.min_sample_rate(), range.max_sample_rate());
+                let clamped =
+                    preferred_rate.clamp(range.min_sample_rate(), range.max_sample_rate());
                 let distance = clamped.abs_diff(preferred_rate);
                 (distance, clamped, range)
             })
@@ -127,15 +131,13 @@ impl AudioIOService {
         Ok(range.with_sample_rate(rate).into())
     }
 
-    fn open_input(
-        &self,
-    ) -> Result<(cpal::Stream, mpsc::Receiver<Vec<f32>>, u32, usize), AudioError> {
-        let input_device = self.input_device.as_ref().ok_or_else(|| {
-            AudioError::DeviceNotFound("No input device available".to_string())
-        })?;
+    fn open_input(&self) -> Result<InputStream, AudioError> {
+        let input_device = self
+            .input_device
+            .as_ref()
+            .ok_or_else(|| AudioError::DeviceNotFound("No input device available".to_string()))?;
 
-        let stream_config =
-            Self::build_stream_config(input_device, true, self.config.sample_rate)?;
+        let stream_config = Self::build_stream_config(input_device, true, self.config.sample_rate)?;
         let sample_rate = stream_config.sample_rate;
         let channels = stream_config.channels as usize;
 
@@ -263,7 +265,11 @@ impl AudioIO for AudioIOService {
         let mut devices = Vec::new();
         let mut seen = std::collections::HashSet::new();
 
-        for (idx, dev) in input_devices.iter().chain(output_devices.iter()).enumerate() {
+        for (idx, dev) in input_devices
+            .iter()
+            .chain(output_devices.iter())
+            .enumerate()
+        {
             let name = dev.to_string();
             if seen.insert(name.clone()) {
                 devices.push(describe_device(idx, dev));
@@ -274,6 +280,11 @@ impl AudioIO for AudioIOService {
     }
 
     async fn record(&self, duration_seconds: f32) -> Result<AudioBuffer, AudioError> {
+        if !(0.0 < duration_seconds && duration_seconds <= 120.0) {
+            return Err(AudioError::StreamError(
+                "Expected 0–120 seconds of audio".into(),
+            ));
+        }
         let (stream, mut rx, sample_rate, channels) = self.open_input()?;
 
         let frames = (duration_seconds * sample_rate as f32) as usize;
@@ -281,9 +292,8 @@ impl AudioIO for AudioIOService {
         let mut collected = Vec::with_capacity(target_samples);
         // Hard deadline: requested duration plus grace. Guards against a
         // stream that stops delivering (unplugged device) hanging forever.
-        let deadline = Instant::now()
-            + Duration::from_secs_f32(duration_seconds)
-            + Duration::from_secs(5);
+        let deadline =
+            Instant::now() + Duration::from_secs_f32(duration_seconds) + Duration::from_secs(5);
 
         while collected.len() < target_samples {
             match tokio::time::timeout(RECV_TICK, rx.recv()).await {
@@ -302,7 +312,10 @@ impl AudioIO for AudioIOService {
 
         let mono = downmix_to_mono(&collected, channels);
         let final_samples = resample_buffer(&mono, sample_rate, self.config.sample_rate);
-        Ok(AudioBuffer::from_samples(final_samples, self.config.sample_rate))
+        Ok(AudioBuffer::from_samples(
+            final_samples,
+            self.config.sample_rate,
+        ))
     }
 
     async fn record_until_silence(&self, vad: &dyn Vad) -> Result<AudioBuffer, AudioError> {
@@ -314,8 +327,7 @@ impl AudioIO for AudioIOService {
 
         // Re-chunk the callback stream into fixed VAD windows so silence is
         // accounted in real time units, independent of driver buffer sizes.
-        let window_frames =
-            ((self.config.chunk_duration * sample_rate as f32) as usize).max(1);
+        let window_frames = ((self.config.chunk_duration * sample_rate as f32) as usize).max(1);
         let window_seconds = window_frames as f32 / sample_rate as f32;
 
         let silence_timeout = self.config.silence_timeout_seconds.max(0.1);
@@ -380,7 +392,10 @@ impl AudioIO for AudioIOService {
 
         let mono = collected;
         let final_samples = resample_buffer(&mono, sample_rate, self.config.sample_rate);
-        Ok(AudioBuffer::from_samples(final_samples, self.config.sample_rate))
+        Ok(AudioBuffer::from_samples(
+            final_samples,
+            self.config.sample_rate,
+        ))
     }
 
     async fn play(&self, audio: AudioBuffer) -> Result<(), AudioError> {
@@ -400,7 +415,7 @@ impl AudioIO for AudioIOService {
             // Mono to N channels by duplication
             samples
                 .iter()
-                .flat_map(|&s| std::iter::repeat(s).take(channels))
+                .flat_map(|&s| std::iter::repeat_n(s, channels))
                 .collect::<Vec<f32>>()
         } else {
             samples
@@ -430,7 +445,7 @@ impl AudioIO for AudioIOService {
             .flat_map(|i| {
                 let t = i as f32 / sample_rate as f32;
                 let s = (2.0 * std::f32::consts::PI * frequency * t).sin() * volume;
-                std::iter::repeat(s).take(channels.max(1))
+                std::iter::repeat_n(s, channels.max(1))
             })
             .collect();
 
@@ -471,7 +486,8 @@ async fn play_samples(
         .map_err(|e| AudioError::StreamError(e.to_string()))?;
 
     // Deadline guards against an output stream that stops draining.
-    let deadline = Instant::now() + Duration::from_secs_f32(expected_seconds) + Duration::from_secs(5);
+    let deadline =
+        Instant::now() + Duration::from_secs_f32(expected_seconds) + Duration::from_secs(5);
     loop {
         {
             let guard = samples.lock().unwrap();

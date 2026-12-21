@@ -1,0 +1,29 @@
+# NewtUI v1 layout. Leaf IDs and labels belong to this document.
+version: 1
+root:
+  id: voice
+  kind: frame
+  children:
+    - id: state
+      slot: header
+      kind: status
+      source: status
+      role: status
+      label: Agent Voice
+    - id: conversation
+      slot: body
+      kind: host
+      source: content
+      label: Last reply
+    - id: controls
+      slot: above_input
+      kind: host
+      source: hints
+      role: muted
+    - id: composer
+      slot: footer
+      kind: input
+      source: draft
+      role: input
+      enabled: editing
+      max_rows: 6

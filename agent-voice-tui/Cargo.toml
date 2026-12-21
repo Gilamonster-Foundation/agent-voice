@@ -6,15 +6,12 @@ description = "TUI for voice testing"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-agent-voice-core = { path = "../agent-voice-core" }
-agent-voice-audio = { path = "../agent-voice-audio" }
-agent-voice-vad = { path = "../agent-voice-vad" }
-agent-voice-stt = { path = "../agent-voice-stt" }
-agent-voice-tts = { path = "../agent-voice-tts" }
+agent-voice = { path = "../agent-voice" }
 agent-voice-conversation = { path = "../agent-voice-conversation" }
-ratatui = { workspace = true }
-crossterm = { workspace = true }
-tui-textarea = { workspace = true }
+ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
+newtui.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+toml.workspace = true
 tokio = { workspace = true }
-tracing = { workspace = true }
 anyhow = { workspace = true }
