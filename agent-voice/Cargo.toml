@@ -20,7 +20,6 @@ agent-voice-stt = { path = "../agent-voice-stt" }
 agent-voice-tts = { path = "../agent-voice-tts" }
 agent-voice-mcp = { path = "../agent-voice-mcp", optional = true }
 anyhow = { workspace = true }
-serde = { workspace = true }
 
 [lints]
 workspace = true

@@ -3,7 +3,7 @@
 use agent_voice_audio::AudioIOService;
 use agent_voice_conversation::ConversationService;
 use agent_voice_core::{
-    AudioBuffer, AudioConfig, AudioIO, Conversation, ConversationConfig, Stt, SttConfig, Tts, TtsConfig, VadConfig,
+    AudioBuffer, AudioIO, Conversation, ConversationConfig, Stt, Tts, VoiceSettings,
 };
 use rmcp::{
     handler::server::{router::tool::ToolRouter, tool::Parameters},
@@ -217,14 +217,12 @@ impl ServerHandler for VoiceMcpServer {
 
 /// Run the MCP server over stdio.
 pub async fn run_stdio() -> Result<(), Box<dyn std::error::Error>> {
-    // Initialize services
-    let audio_config = AudioConfig::default();
-    let audio = AudioIOService::new(audio_config)?;
-    
-    let vad_config = VadConfig::default();
-    let vad = agent_voice_vad::VadService::new(vad_config)?;
-    let stt = agent_voice_stt::TranscribeService::new(SttConfig::default())?;
-    let tts = agent_voice_tts::TtsService::new(TtsConfig::default())?;
+    // Initialize services from the settings file (or defaults).
+    let settings = VoiceSettings::load()?;
+    let audio = AudioIOService::new(settings.audio)?;
+    let vad = agent_voice_vad::VadService::new(settings.vad)?;
+    let stt = agent_voice_stt::TranscribeService::new(settings.stt)?;
+    let tts = agent_voice_tts::TtsService::new(settings.tts)?;
     
     let conversation = ConversationService::new(ConversationConfig::default());
     

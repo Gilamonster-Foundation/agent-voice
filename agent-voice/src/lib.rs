@@ -18,7 +18,8 @@
 pub use agent_voice_audio::AudioIOService;
 pub use agent_voice_core::{
     AudioBuffer, AudioConfig, AudioDevice, AudioError, AudioIO, DeviceListResult, ListenResult,
-    SayResult, Stt, SttConfig, Tts, TtsConfig, TtsError, Vad, VadConfig,
+    SayResult, SettingsError, Stt, SttConfig, Tts, TtsConfig, TtsError, Vad, VadConfig,
+    VoiceSettings, SETTINGS_ENV,
 };
 pub use agent_voice_stt::TranscribeService;
 pub use agent_voice_tts::TtsService;
@@ -26,23 +27,6 @@ pub use agent_voice_vad::VadService;
 
 #[cfg(feature = "mcp")]
 pub use agent_voice_mcp as mcp;
-
-use serde::{Deserialize, Serialize};
-
-/// Configuration for the whole stack. Every field has a sensible default, so
-/// `VoiceSettings::default()` gives a working local setup (assuming models are
-/// provisioned — see the repo README).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct VoiceSettings {
-    #[serde(default)]
-    pub audio: AudioConfig,
-    #[serde(default)]
-    pub vad: VadConfig,
-    #[serde(default)]
-    pub stt: SttConfig,
-    #[serde(default)]
-    pub tts: TtsConfig,
-}
 
 /// The assembled voice stack: capture/playback + VAD + STT + TTS.
 ///
