@@ -13,3 +13,5 @@ async-trait = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }
+dirs = { workspace = true }
+toml = { workspace = true }

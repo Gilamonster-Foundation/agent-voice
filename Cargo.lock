@@ -19,7 +19,6 @@ dependencies = [
  "agent-voice-tts",
  "agent-voice-vad",
  "anyhow",
- "serde",
  "toml",
 ]
 
@@ -57,10 +56,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "dirs",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
  "tokio",
+ "toml",
  "tracing",
 ]
 

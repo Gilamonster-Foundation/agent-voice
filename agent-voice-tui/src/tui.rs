@@ -2,7 +2,7 @@
 
 use agent_voice_audio::{AudioConfig, AudioIOService};
 use agent_voice_conversation::ConversationService;
-use agent_voice_core::{AudioDevice, AudioIO, Conversation, ConversationConfig, Stt, SttConfig, Tts, TtsConfig, VadConfig};
+use agent_voice_core::{AudioDevice, AudioIO, Conversation, ConversationConfig, Stt, Tts, VoiceSettings};
 use agent_voice_stt::TranscribeService;
 use agent_voice_tts::TtsService;
 use agent_voice_vad::VadService;
@@ -149,14 +149,14 @@ pub async fn run() -> Result<()> {
 
 async fn initialize_services(state: Arc<RwLock<AppState>>) -> Result<Services> {
     add_log(&state, "Initializing services...".to_string()).await;
+    let settings = VoiceSettings::load()?;
     {
         let mut s = state.write().await;
         s.status = "Initializing audio...".to_string();
     }
 
     // Initialize audio
-    let audio_config = AudioConfig::default();
-    let audio = AudioIOService::new(audio_config)?;
+    let audio = AudioIOService::new(settings.audio)?;
     let input_devices = audio.list_input_devices().await;
     let output_devices = audio.list_output_devices().await;
 
@@ -168,8 +168,7 @@ async fn initialize_services(state: Arc<RwLock<AppState>>) -> Result<Services> {
     }
 
     // Initialize VAD
-    let vad_config = VadConfig::default();
-    let vad = VadService::new(vad_config)?;
+    let vad = VadService::new(settings.vad)?;
 
     {
         let mut s = state.write().await;
@@ -177,7 +176,7 @@ async fn initialize_services(state: Arc<RwLock<AppState>>) -> Result<Services> {
     }
 
     // Initialize STT
-    let stt = TranscribeService::new(SttConfig::default())?;
+    let stt = TranscribeService::new(settings.stt)?;
 
     {
         let mut s = state.write().await;
@@ -185,7 +184,7 @@ async fn initialize_services(state: Arc<RwLock<AppState>>) -> Result<Services> {
     }
 
     // Initialize TTS
-    let tts = TtsService::new(TtsConfig::default())?;
+    let tts = TtsService::new(settings.tts)?;
 
     {
         let mut s = state.write().await;

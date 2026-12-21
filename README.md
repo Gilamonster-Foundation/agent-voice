@@ -64,10 +64,36 @@ Two model files are loaded at runtime from `<data dir>/agent-voice/models`
   [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp).
 - **Piper voice:** `piper/<voice>.onnx` **and** `piper/<voice>.onnx.json`
   from [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices).
+  Default voice: `en_US-lessac-high`.
 
 `scripts/fetch-models.sh` downloads a working default set (on Windows run it
 from Git Bash; it needs `curl`). A repo-local `models/piper/voice.onnx` is
 also honored for development.
+
+### Choosing a voice
+
+Any voice in [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices)
+works; listen to them at [piper-samples](https://rhasspy.github.io/piper-samples/).
+Fetch one, then name it in the settings file:
+
+```sh
+PIPER_VOICE=en_US-ryan-high scripts/fetch-models.sh
+```
+
+```toml
+# Linux:   ~/.config/agent-voice/config.toml
+# macOS:   ~/Library/Application Support/agent-voice/config.toml
+# Windows: %APPDATA%\agent-voice\config.toml
+[tts]
+voice = "en_US-ryan-high"
+```
+
+The MCP server, daemon, TUI, and examples read this file at startup;
+`AGENT_VOICE_CONFIG=/path/to/file.toml` points them at a different one. Every
+`VoiceSettings` field can be set the same way (`[audio]`, `[vad]`, `[stt]`,
+`[tts]`, all optional). An in-process host passes `VoiceSettings` itself and
+can load the same file with `VoiceSettings::load()`. Everything stays on the
+machine: a voice is a local ONNX file, never a network service.
 
 ## Smoke tests
 
