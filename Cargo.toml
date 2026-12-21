@@ -34,7 +34,14 @@ whisper-rs = { version = "0.16", features = ["tracing_backend"] }
 tokenizers = "0.20"
 
 # TTS (Piper)
-piper-phonemize = "0.3"
+# default-features = false: the link mode is chosen per target in
+# agent-voice-tts/Cargo.toml. The prebuilt Windows *static* libs are built
+# against the static CRT (their objects carry DEFAULTLIB libcmt + libcpmt,
+# i.e. /MT) while ort's prebuilt onnxruntime.lib is /MD (msvcrt + msvcprt).
+# Two static C++ libraries with opposite CRTs cannot link into one MSVC
+# binary (LNK2005 storm, then LNK1169), so Windows links piper-phonemize as a
+# DLL and every other platform stays fully static.
+piper-phonemize = { version = "0.3", default-features = false }
 
 # Conversation / LLM
 reqwest = { version = "0.12", features = ["json", "rustls-tls", "stream"] }
