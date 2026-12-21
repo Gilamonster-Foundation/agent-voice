@@ -29,6 +29,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
 
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.os != 'Windows'
+
+      # ort-sys rc.10 walks three parents up from OUT_DIR to stage DLLs.
+      # Cargo 1.100 changed that layout. Drop the pin when ort supports it.
+      - uses: dtolnay/rust-toolchain@1.99.0
+        if: runner.os == 'Windows'
 
       - uses: Swatinem/rust-cache@v2
 
