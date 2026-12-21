@@ -35,9 +35,10 @@ the executable.
 On Windows x86_64, run `rustup toolchain install 1.99.0` and
 `rustup override set 1.99.0` in this checkout. The pinned `ort-sys` release
 assumes the pre-1.100 Cargo output layout when it stages Windows DLLs.
-The Windows CI job uses the same toolchain.
+CI and the Git for Windows push hook use the same toolchain.
 
 ```sh
+git config core.hooksPath .githooks   # mandatory before pushing: pre-push mirrors CI
 cargo build --workspace
 cargo test --workspace
 ```
