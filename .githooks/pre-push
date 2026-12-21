@@ -6,6 +6,8 @@
 #   cargo test   --workspace --features agent-voice/mcp
 #   cargo clippy --workspace --features agent-voice/mcp -- -D warnings   (advisory, as in CI)
 # When editing this hook, update the workflow to match, and vice-versa.
+# CI caches registry downloads only. Keep the local Cargo target intact so
+# Piper's prebuilt libraries and the build script outputs stay together.
 #
 # Install: git config core.hooksPath .githooks
 # Do NOT skip with --no-verify; fix the failure instead.
