@@ -26,6 +26,11 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OB
 
 export PATH="$HOME/.cargo/bin:$PATH"
 
+# Keep the Windows DLL layout compatible with ort-sys rc.10, as in CI.
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) export RUSTUP_TOOLCHAIN=1.99.0 ;;
+esac
+
 FEATURES=(--workspace --features agent-voice/mcp)
 
 echo "pre-push: cargo build"
